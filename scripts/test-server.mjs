@@ -10,8 +10,35 @@ import { join } from 'node:path'
 
 import {
   ROUTES, apply, collectCatalog, findProjectRoot, isLoopbackAddress,
-  loadSkillDetail, parseFrontmatter, readFlag, readInvocation, resolveRoots,
+  loadSkillDetail, parseFrontmatter, readFlag, readInvocation, readRegistry,
+  readSkillsService, resolveRoots,
 } from '../lib/index.js'
+
+/**
+ * A context double that enforces Cordis's inject fence: reading any service
+ * this plugin did not declare throws exactly like the real context proxy, while
+ * the core `get` mixin resolves an optional service without throwing.
+ *
+ * Regression guard for "cannot get property \"skills\" without inject": a plain
+ * object test double silently returns undefined and hides the bug.
+ * @param {{ declared?: object, services?: object }} options - fence inputs.
+ * @returns {object} the proxied context.
+ */
+function fencedContext({ declared = {}, services = {} } = {}) {
+  const target = {
+    ...declared,
+    // Core reflect mixin: available without inject, undefined when absent.
+    get: (serviceName) => services[serviceName],
+    effect: (fn) => fn(),
+  }
+  return new Proxy(target, {
+    get: (object, property) => {
+      if (property in object) return object[property]
+      throw new Error('cannot get property "' + String(property) + '" without inject')
+    },
+    has: (object, property) => property in object,
+  })
+}
 
 /**
  * Write one bundle skill.
@@ -302,6 +329,57 @@ async function testOverRealSocket() {
   }
 }
 
+/**
+ * The inject fence: the plugin must never read an undeclared service directly.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function testInjectFence() {
+  const bare = fencedContext({ declared: { webServer: { register: () => {} } } })
+  assert.throws(() => bare.skills, /cannot get property "skills" without inject/, 'the double must reproduce the real fence')
+  assert.equal(readSkillsService(bare), undefined, 'the probe must not throw when no skills service exists')
+  assert.equal(await readRegistry(bare, process.cwd()), null)
+
+  // The list route used to answer 500 with the fence message; it must be 200.
+  const routes = new Map()
+  apply(fencedContext({
+    declared: { webServer: { register: ({ path, handler }) => routes.set(path, handler) } },
+  }))
+  const res = fakeResponse()
+  await routes.get(ROUTES.list)(
+    { method: 'GET', url: ROUTES.list, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3080' } },
+    res,
+  )
+  assert.equal(res.state.status, 200, 'list must not 500 under the inject fence')
+  const payload = JSON.parse(res.state.body)
+  assert.equal(payload.ok, true)
+  assert.ok(!JSON.stringify(payload).includes('without inject'), 'no fence error may reach the browser')
+  assert.equal(payload.registry.available, false, 'no skills service means an unavailable registry')
+
+  // With an active skills service reachable through ctx.get, the merge happens.
+  const withService = fencedContext({
+    declared: { webServer: { register: () => {} } },
+    services: {
+      skills: {
+        snapshot: async () => ({
+          complete: true,
+          skills: [{ name: 'runtime-only-skill', description: 'from the registry', provider: 'runtime', invocation: { modelInvocable: true, userInvocable: false } }],
+        }),
+      },
+    },
+  })
+  assert.equal(typeof readSkillsService(withService)?.snapshot, 'function')
+  const view = await readRegistry(withService, process.cwd())
+  assert.deepEqual(view, { skills: [{ name: 'runtime-only-skill', description: 'from the registry', whenToUse: undefined, provider: 'runtime', modelInvocable: true, userInvocable: false }], complete: true })
+
+  // A service that rejects must degrade to "no registry", not to a 500.
+  const broken = fencedContext({
+    declared: { webServer: { register: () => {} } },
+    services: { skills: { snapshot: async () => { throw new Error('boom') } } },
+  })
+  assert.equal(await readRegistry(broken, process.cwd()), null)
+  console.log('ok  inject fence: optional skills service is probed, never read directly')
+}
+
 testFrontmatter()
 testRoots()
 await withFixture(async (fixture) => {
@@ -310,5 +388,6 @@ await withFixture(async (fixture) => {
   await testDetail(fixture)
 })
 await testRoutes()
+await testInjectFence()
 await testOverRealSocket()
 console.log('\nhost half: all checks passed')
