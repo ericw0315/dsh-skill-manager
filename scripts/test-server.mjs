@@ -4,14 +4,15 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
   ROUTES, apply, collectCatalog, findProjectRoot, isLoopbackAddress,
   loadSkillDetail, parseFrontmatter, readFlag, readInvocation, readRegistry,
-  readSkillsService, resolveRoots,
+  readSkillsService, resolveRoots, setFrontmatterFlag, setModelInvocation,
 } from '../lib/index.js'
 
 /**
@@ -166,7 +167,7 @@ async function testCatalog({ home, project, env }) {
 
   const catalog = await collectCatalog({ cwd: project, env, home })
   const byId = new Map(catalog.groups.map((group) => [group.id, group]))
-  assert.deepEqual([...byId.keys()], ['project-dsh', 'project-agents', 'user-dsh', 'user-agents', 'registry'])
+  assert.deepEqual([...byId.keys()], ['project-dsh', 'project-agents', 'user-dsh', 'user-agents'], 'only file-backed roots are groups')
   assert.equal(byId.get('project-dsh').origin, 'dsh')
   assert.equal(byId.get('user-agents').origin, 'shared')
   assert.equal(byId.get('user-agents').counts.total, 3)
@@ -215,14 +216,18 @@ async function testRegistryMerge({ home, project, env }) {
       ],
     },
   })
-  const registryGroup = catalog.groups.find((group) => group.id === 'registry')
-  assert.deepEqual(registryGroup.skills.map((skill) => skill.name), ['bundled-thing'], 'on-disk names are not duplicated')
-  assert.equal(registryGroup.skills[0].provider, 'bundled')
+  // A registry-only name has no file to open, preview or switch, so it must not
+  // become a row or a category of its own.
+  assert.equal(catalog.groups.some((group) => group.id === 'registry'), false, 'no registry category')
+  assert.equal(catalog.groups.flatMap((group) => group.skills).some((skill) => skill.name === 'bundled-thing'), false, 'registry-only names are not listed')
+  assert.equal(catalog.registry.available, true, 'the registry is still consulted')
+  assert.equal(catalog.registry.complete, true)
+
   const winner = catalog.groups.find((group) => group.id === 'user-dsh').skills.find((skill) => skill.name === 'shared-name')
   assert.equal(winner.loaded, true, 'the effective copy is reported as loaded')
   const loser = catalog.groups.find((group) => group.id === 'user-agents').skills.find((skill) => skill.name === 'shared-name')
   assert.equal(loser.loaded, false)
-  console.log('ok  registry merge marks loaded and keeps runtime-only names')
+  console.log('ok  registry is used for the loaded cross-check, never as a category')
 }
 
 async function testDetail({ home, project, env }) {
@@ -251,7 +256,7 @@ function fakeResponse() {
 async function testRoutes() {
   const routes = new Map()
   apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
-  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list].sort())
+  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list, ROUTES.toggle].sort())
 
   assert.equal(isLoopbackAddress('127.0.0.1'), true)
   assert.equal(isLoopbackAddress('::1'), true)
@@ -277,7 +282,7 @@ async function testRoutes() {
   const payload = JSON.parse(listRes.state.body)
   assert.equal(payload.ok, true)
   assert.equal(Array.isArray(payload.groups), true)
-  assert.equal(payload.groups.at(-1).id, 'registry')
+  assert.equal(payload.groups.every((group) => typeof group.root === 'string'), true, 'every group is a real root')
 
   const badDetail = fakeResponse()
   await routes.get(ROUTES.detail)({ ...local, url: ROUTES.detail + '?source=user-agents&name=' }, badDetail)
@@ -327,6 +332,204 @@ async function testOverRealSocket() {
   } finally {
     await new Promise((resolve) => { server.close(resolve) })
   }
+}
+
+const FLAG = 'disable-model-invocation'
+
+/**
+ * The frontmatter rewriter: exactly one key changes, everything else survives.
+ * @returns {void}
+ */
+function testFrontmatterRewrite() {
+  // Inserted before the closing delimiter, leaving every other line untouched.
+  const original = [
+    '---',
+    '# a comment',
+    'name: demo-skill',
+    "description: 'quoted: value'",
+    'whenToUse: >',
+    '  wrapped line one',
+    '  wrapped line two',
+    'metadata:',
+    '  nested: keep me',
+    '---',
+    '',
+    '# body',
+    '',
+  ].join('\n')
+  const disabled = setFrontmatterFlag(original, FLAG, true)
+  assert.equal(disabled.ok, true)
+  assert.equal(disabled.changed, true)
+  assert.equal(disabled.text, original.replace('---\n\n# body', FLAG + ': true\n---\n\n# body'))
+  assert.equal(parseFrontmatter(disabled.text).data[FLAG], 'true')
+  assert.equal(parseFrontmatter(disabled.text).data.whenToUse, 'wrapped line one wrapped line two', 'block scalar survives')
+  assert.equal(parseFrontmatter(disabled.text).body, '# body\n')
+
+  // Enabling removes the key, restoring the original bytes exactly.
+  const enabled = setFrontmatterFlag(disabled.text, FLAG, null)
+  assert.equal(enabled.changed, true)
+  assert.equal(enabled.text, original, 'a round trip is byte-identical')
+
+  // Both directions are idempotent.
+  assert.deepEqual(setFrontmatterFlag(original, FLAG, null), { ok: true, text: original, changed: false })
+  assert.deepEqual(setFrontmatterFlag(disabled.text, FLAG, true), { ok: true, text: disabled.text, changed: false })
+
+  // An existing value is replaced in place, not appended.
+  const explicitFalse = ['---', 'name: demo', FLAG + ': false', '---', 'body', ''].join('\n')
+  const flipped = setFrontmatterFlag(explicitFalse, FLAG, true)
+  assert.equal(flipped.text, ['---', 'name: demo', FLAG + ': true', '---', 'body', ''].join('\n'))
+  assert.equal(flipped.text.split(FLAG).length - 1, 1, 'the key appears once')
+
+  // A key-like line inside a block scalar is content, not a key.
+  const trap = ['---', 'name: demo', 'description: |', '  ' + FLAG + ': true', '---', 'body', ''].join('\n')
+  const trapped = setFrontmatterFlag(trap, FLAG, true)
+  assert.equal(trapped.text, ['---', 'name: demo', 'description: |', '  ' + FLAG + ': true', FLAG + ': true', '---', 'body', ''].join('\n'))
+  assert.equal(setFrontmatterFlag(trap, FLAG, null).changed, false, 'block-scalar content is never removed')
+
+  // Line endings and a BOM are preserved.
+  const crlf = ['---', 'name: demo', '---', 'body', ''].join('\r\n')
+  const crlfOut = setFrontmatterFlag(crlf, FLAG, true)
+  assert.equal(crlfOut.text.includes('\r\n' + FLAG + ': true\r\n'), true)
+  assert.equal(crlfOut.text.includes('\n\n'), false, 'no stray LF-only line')
+  assert.equal(setFrontmatterFlag('\uFEFF' + crlf, FLAG, true).text.startsWith('\uFEFF---'), true)
+
+  // Malformed inputs are refused rather than guessed at.
+  assert.deepEqual(setFrontmatterFlag('# no frontmatter\n', FLAG, true), { ok: false, error: 'no-frontmatter' })
+  assert.deepEqual(setFrontmatterFlag('---\nname: demo\n', FLAG, true), { ok: false, error: 'unterminated-frontmatter' })
+  assert.deepEqual(setFrontmatterFlag(null, FLAG, true), { ok: false, error: 'unreadable' })
+  console.log('ok  frontmatter rewrite: one key changes, comments/scalars/CRLF survive')
+}
+
+/**
+ * The switch end to end: real files, symlinks, modes and refusals.
+ * @param {{ home: string, project: string, env: object }} fixture - the fixture.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function testSwitch({ home, project, env }) {
+  const where = { cwd: project, env, home }
+  const path = join(home, '.agents', 'skills', 'public-only', 'SKILL.md')
+  const before = await readFile(path, 'utf8')
+  await chmod(path, 0o600)
+
+  const off = await setModelInvocation({ source: 'user-agents', name: 'public-only', enabled: false, ...where })
+  assert.equal(off.ok, true)
+  assert.equal(off.changed, true)
+  assert.equal(off.skill.modelInvocable, false, 'the answer reflects the file on disk')
+  assert.equal(off.skill.valid, true)
+  assert.match(await readFile(path, 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'))
+  assert.equal((await stat(path)).mode & 0o777, 0o600, 'the file mode survives the atomic replace')
+
+  const again = await setModelInvocation({ source: 'user-agents', name: 'public-only', enabled: false, ...where })
+  assert.equal(again.changed, false, 'switching off twice rewrites nothing')
+
+  const on = await setModelInvocation({ source: 'user-agents', name: 'public-only', enabled: true, ...where })
+  assert.equal(on.changed, true)
+  assert.equal(on.skill.modelInvocable, true)
+  assert.equal(await readFile(path, 'utf8'), before, 'a round trip restores the original bytes')
+
+  // A skill reached through a symlinked DIRECTORY: the link must survive and
+  // the file behind it must carry the flag.
+  const linkedDir = join(home, '.dsh', 'skills', 'linked-skill')
+  assert.equal((await lstat(linkedDir)).isSymbolicLink(), true, 'fixture sanity: the bundle dir is a symlink')
+  const realTarget = await realpath(join(linkedDir, 'SKILL.md'))
+  const linked = await setModelInvocation({ source: 'user-dsh', name: 'linked-skill', enabled: false, ...where })
+  assert.equal(linked.ok, true)
+  assert.equal((await lstat(linkedDir)).isSymbolicLink(), true, 'the directory symlink survives')
+  assert.match(await readFile(realTarget, 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'), 'the target carries the flag')
+  await setModelInvocation({ source: 'user-dsh', name: 'linked-skill', enabled: true, ...where })
+
+  // A skill that IS a symlinked FILE: writing must follow the link instead of
+  // replacing it with a regular file (this is what realpath() buys).
+  const customRoot = await mkdtemp(join(tmpdir(), 'dsm-custom-'))
+  try {
+    const realFile = join(customRoot, 'real-target.md')
+    const aliasFile = join(customRoot, 'flat-alias.md')
+    await writeFile(realFile, skillFile({ name: 'flat-alias', description: 'reached through a file symlink' }), 'utf8')
+    await symlink(realFile, aliasFile, 'file')
+    const custom = { cwd: project, env, home, customDirs: [customRoot] }
+    const aliased = await setModelInvocation({ source: 'custom-0', name: 'flat-alias', enabled: false, ...custom })
+    assert.equal(aliased.ok, true, 'the aliased skill is switchable: ' + String(aliased.error))
+    assert.equal((await lstat(aliasFile)).isSymbolicLink(), true, 'the file symlink is followed, not replaced')
+    assert.match(await readFile(realFile, 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'), 'the link target was rewritten')
+  } finally {
+    await rm(customRoot, { recursive: true, force: true })
+  }
+
+  // Refusals: never rewrite what could not be parsed, named or bounded.
+  assert.match((await setModelInvocation({ source: 'project-agents', name: 'camel', enabled: false, ...where })).error, /^invalid-skill:/)
+  assert.equal((await setModelInvocation({ source: 'user-agents', name: '../escape', enabled: false, ...where })).error, 'invalid-name')
+  assert.equal((await setModelInvocation({ source: 'nope', name: 'public-only', enabled: false, ...where })).error, 'unknown-source')
+  assert.equal((await setModelInvocation({ source: 'user-agents', name: 'missing', enabled: false, ...where })).error, 'skill-not-found')
+  assert.equal((await setModelInvocation({ source: 'user-agents', name: 'public-only', enabled: 'yes', ...where })).error, 'invalid-enabled')
+  console.log('ok  switch writes the flag atomically, keeps symlinks and modes, refuses the rest')
+}
+
+/**
+ * The switch route: POST-only, loopback-only, bounded body.
+ * @param {{ home: string, project: string, env: object }} fixture - the fixture.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function testSwitchRoute({ project, env }) {
+  // The route resolves roots from the ambient environment, so point that at the
+  // fixture for the duration. A test must never rewrite the developer's own
+  // skills.
+  const saved = { DSH_HOME: process.env.DSH_HOME, DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME }
+  process.env.DSH_HOME = env.DSH_HOME
+  process.env.DSH_AGENTS_HOME = env.DSH_AGENTS_HOME
+  try {
+    await runSwitchRouteChecks(project)
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
+/**
+ * The switch route checks, with the environment already pointed at the fixture.
+ * @param {string} project - fixture project directory.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function runSwitchRouteChecks(project) {
+  const routes = new Map()
+  apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
+  const handler = routes.get(ROUTES.toggle)
+
+  /**
+   * Drive the route with one JSON body.
+   * @param {object} options - request shape.
+   * @returns {Promise<object>} status and parsed payload.
+   */
+  const call = async ({ method = 'POST', body = {}, peer = '127.0.0.1', host = '127.0.0.1:3080', raw = null } = {}) => {
+    const res = fakeResponse()
+    const text = raw ?? JSON.stringify(body)
+    const req = Readable.from([Buffer.from(text, 'utf8')])
+    req.method = method
+    req.url = ROUTES.toggle
+    req.socket = { remoteAddress: peer }
+    req.headers = { host }
+    await handler(req, res)
+    return { status: res.state.status, payload: res.state.body === undefined ? null : JSON.parse(res.state.body) }
+  }
+
+  assert.equal((await call({ method: 'GET' })).status, 405, 'the switch is POST-only')
+  assert.equal((await call({ peer: '192.168.1.20', host: '192.168.1.20:3080' })).status, 403, 'LAN callers cannot write')
+  assert.equal((await call({ raw: 'not json' })).payload.error, 'invalid-body')
+  assert.equal((await call({ raw: '[1,2]' })).payload.error, 'invalid-body')
+  assert.equal((await call({ raw: '{"pad":"' + 'x'.repeat(9000) + '"}' })).payload.error, 'body-too-large')
+  assert.equal((await call({ body: { source: 'user-agents', name: 'public-only', cwd: project } })).payload.error, 'invalid-enabled')
+
+  const denied = await call({ body: { source: 'user-agents', name: '../escape', enabled: false, cwd: project } })
+  assert.equal(denied.status, 400)
+  assert.equal(denied.payload.error, 'invalid-name')
+
+  const ok = await call({ body: { source: 'user-agents', name: 'public-only', enabled: false, cwd: project } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.payload.ok, true)
+  assert.equal(ok.payload.skill.modelInvocable, false)
+  await call({ body: { source: 'user-agents', name: 'public-only', enabled: true, cwd: project } })
+  console.log('ok  switch route: POST-only, loopback-only, bounded body, real effect')
 }
 
 /**
@@ -381,11 +584,14 @@ async function testInjectFence() {
 }
 
 testFrontmatter()
+testFrontmatterRewrite()
 testRoots()
 await withFixture(async (fixture) => {
   await testCatalog(fixture)
   await testRegistryMerge(fixture)
   await testDetail(fixture)
+  await testSwitch(fixture)
+  await testSwitchRoute(fixture)
 })
 await testRoutes()
 await testInjectFence()

@@ -250,13 +250,22 @@ const data = {
     group({ id: 'project-dsh', origin: 'dsh', root: '/Users/demo/work/.dsh/skills', exists: false }),
     group({ id: 'user-dsh', origin: 'dsh', root: '/Users/demo/.dsh/skills', skills: [dshSkill] }),
     group({ id: 'user-agents', origin: 'shared', root: '/Users/demo/.agents/skills', skills: [sharedShadowed, sharedSkill, brokenSkill] }),
-    group({ id: 'registry', origin: 'builtin', exists: false }),
   ],
   registry: { available: false, complete: null },
 }
 
-assert.deepEqual(client.buildBuckets(data.groups).map((bucket) => bucket.id), ['shared', 'dsh'], 'empty missing roots and an absent registry drop out')
+assert.deepEqual(client.buildBuckets(data.groups).map((bucket) => bucket.id), ['shared', 'dsh'], 'empty missing roots drop out')
 assert.deepEqual(client.buildBuckets(data.groups).map((bucket) => bucket.count), [3, 1])
+
+// The built-in/runtime category was removed on purpose: even a populated
+// builtin group from an older host must not come back as a bucket.
+const withBuiltin = data.groups.concat([group({
+  id: 'registry',
+  origin: 'builtin',
+  root: null,
+  skills: [skill({ name: 'runtime-thing', source: 'registry', origin: 'builtin' })],
+})])
+assert.deepEqual(client.buildBuckets(withBuiltin).map((bucket) => bucket.id), ['shared', 'dsh'], 'no builtin category')
 assert.deepEqual(client.visibleSkills(data, 'all', '').map((row) => row.name), ['broken-skill', 'dsh-only-skill', 'dsh-only-skill', 'public-skill'])
 assert.deepEqual(client.visibleSkills(data, 'user-dsh', '').map((row) => row.source), ['user-dsh'])
 assert.deepEqual(client.visibleSkills(data, 'all', 'other agents').map((row) => row.name), ['public-skill'], 'search also matches the description')
@@ -267,6 +276,9 @@ assert.equal(shadowBadges[0].tone, 'warn')
 assert.match(shadowBadges[0].text, /user-dsh/)
 assert.equal(client.skillBadges(brokenSkill)[0].tone, 'error')
 assert.equal(client.skillBadges(dshSkill)[0].tone, 'ok')
+// Model invocation is the switch, not a badge.
+const disabledSkill = skill({ name: 'off-skill', source: 'user-agents', origin: 'shared', modelInvocable: false })
+assert.equal(client.skillBadges(disabledSkill).some((badge) => /模型|Model/.test(badge.text)), false, 'no model-invocation badge')
 console.log('ok  buckets, filtering and badges')
 
 /**
@@ -343,6 +355,126 @@ assert.ok(englishView.includes('Machine-wide shared skills'), 'an English browse
 assert.ok(englishView.includes('No skill matches “zzz”'))
 browserLanguage = 'zh-CN'
 console.log('ok  fallback dictionary follows the browser language')
+
+/* ------------------------------ switch ------------------------------ */
+
+/**
+ * Find the first element in a stub tree whose className matches.
+ * @param {unknown} node - element tree.
+ * @param {string} className - class to find.
+ * @returns {object | null} the element.
+ */
+function findByClass(node, className) {
+  if (node === null || node === undefined || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findByClass(item, className)
+      if (hit !== null) return hit
+    }
+    return null
+  }
+  if (typeof node.props?.className === 'string' && node.props.className.split(' ').includes(className)) return node
+  return findByClass(node.props?.children, className)
+}
+
+/**
+ * Collect every element in a stub tree whose className matches.
+ * @param {unknown} node - element tree.
+ * @param {string} className - class to find.
+ * @param {object[]} out - accumulator.
+ * @returns {object[]} the elements.
+ */
+function collectByClass(node, className, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const item of node) collectByClass(item, className, out)
+    return out
+  }
+  if (typeof node.props?.className === 'string' && node.props.className.split(' ').includes(className)) out.push(node)
+  collectByClass(node.props?.children, className, out)
+  return out
+}
+
+/**
+ * A click event double that records propagation.
+ * @returns {object} the event.
+ */
+function clickEvent() {
+  const event = { stopped: false, stopPropagation: () => { event.stopped = true } }
+  return event
+}
+
+const enabledRow = skill({ name: 'on-skill', source: 'user-agents', origin: 'shared' })
+const disabledRow = skill({ name: 'off-skill', source: 'user-agents', origin: 'shared', modelInvocable: false })
+
+let toggled = null
+const onToggle = (skillRow, next) => { toggled = { name: skillRow.name, next } }
+
+const onSwitch = findByClass(client.InvocationSwitch({ skill: enabledRow, pending: undefined, failed: null, onToggle }), 'dsm_switch')
+assert.equal(onSwitch.props['aria-checked'], 'true')
+assert.equal(onSwitch.props['data-on'], true)
+assert.equal(onSwitch.props.disabled, false)
+assert.ok(onSwitch.props.title.includes('Agent 可以加载'), 'the tooltip explains the enabled state')
+
+const offSwitch = findByClass(client.InvocationSwitch({ skill: disabledRow, pending: undefined, failed: null, onToggle }), 'dsm_switch')
+assert.equal(offSwitch.props['aria-checked'], 'false')
+assert.equal(offSwitch.props['data-on'], undefined)
+assert.ok(offSwitch.props.title.includes('Agent 看不到它'), 'the tooltip explains the disabled state')
+
+// Clicking asks for the opposite state and never falls through to row selection.
+const firstEvent = clickEvent()
+onSwitch.props.onClick(firstEvent)
+assert.deepEqual(toggled, { name: 'on-skill', next: false }, 'an enabled switch asks to disable')
+assert.equal(firstEvent.stopped, true, 'the click must not also select the row')
+offSwitch.props.onClick(clickEvent())
+assert.deepEqual(toggled, { name: 'off-skill', next: true }, 'a disabled switch asks to enable')
+
+// While a write is in flight the control shows the pending value and is inert.
+toggled = null
+const busy = findByClass(client.InvocationSwitch({ skill: enabledRow, pending: false, failed: null, onToggle }), 'dsm_switch')
+assert.equal(busy.props['aria-checked'], 'false', 'the pending value is rendered')
+assert.equal(busy.props['data-busy'], true)
+assert.equal(busy.props.disabled, true)
+busy.props.onClick(clickEvent())
+assert.equal(toggled, null, 'a busy switch ignores clicks')
+
+// A skill that cannot be parsed has no file worth rewriting.
+const lockedTree = client.InvocationSwitch({ skill: brokenSkill, pending: undefined, failed: null, onToggle })
+const locked = findByClass(lockedTree, 'dsm_switch')
+assert.equal(locked.props.disabled, true)
+assert.ok(texts(lockedTree).some((line) => line.includes('无法切换')), 'the locked reason is shown')
+locked.props.onClick(clickEvent())
+assert.equal(toggled, null, 'a locked switch ignores clicks')
+
+// A failed write is reported next to the control, not swallowed.
+const failedTree = client.InvocationSwitch({ skill: enabledRow, pending: undefined, failed: 'write-failed:EACCES', onToggle })
+assert.ok(texts(failedTree).some((line) => line.includes('write-failed:EACCES')), 'the error reaches the user')
+console.log('ok  switch: state, pending, locked, failure and click isolation')
+
+// Every list row gets a switch, and the preview head gets the labelled one.
+const switchView = client.CatalogView({
+  data: {
+    ...data,
+    groups: [group({ id: 'user-agents', origin: 'shared', root: '/Users/demo/.agents/skills', skills: [enabledRow, disabledRow] })],
+  },
+  selectedSource: 'all',
+  onSelectSource: () => {},
+  query: '',
+  onQuery: () => {},
+  selectedSkill: disabledRow,
+  onSelectSkill: () => {},
+  detail: { status: 'ready', content: 'body', truncated: false },
+  onCopyPath: () => {},
+  copied: false,
+  pending: {},
+  failures: {},
+  onToggle,
+})
+assert.equal(collectByClass(switchView, 'dsm_switch').length, 3, 'two list rows plus the preview head')
+const switchText = texts(switchView).join('\n')
+assert.ok(switchText.includes('Agent 可加载'), 'the preview switch is labelled')
+assert.ok(switchText.includes('已停用'), 'the preview states the current stance')
+console.log('ok  switch is wired into every list row and the preview head')
 
 /* ------------------------------ panel ------------------------------- */
 

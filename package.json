@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-manager",
-  "version": "0.1.1",
-  "description": "Skill management for DSH web: a left-tree entry between New Session and Workspaces that previews every skill grouped by source (machine-wide shared skills vs DSH-only skills).",
+  "version": "0.2.0",
+  "description": "Skill management for DSH web: a left-tree entry between New Session and Workspaces that previews every skill grouped by source (machine-wide shared vs DSH-only) and switches per-skill agent loading.",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -9,7 +9,8 @@
     "dsh-plugin",
     "skill",
     "skills",
-    "skill-manager"
+    "skill-manager",
+    "skill-toggle"
   ],
   "license": "MIT",
   "type": "module",
