@@ -1,0 +1,314 @@
+/**
+ * Host-half tests: frontmatter parsing, root resolution, scanning, shadow
+ * resolution, detail loading and the route guard. No dependencies.
+ */
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  ROUTES, apply, collectCatalog, findProjectRoot, isLoopbackAddress,
+  loadSkillDetail, parseFrontmatter, readFlag, readInvocation, resolveRoots,
+} from '../lib/index.js'
+
+/**
+ * Write one bundle skill.
+ * @param {string} root - skill root.
+ * @param {string} dirName - bundle directory name.
+ * @param {string} body - file contents.
+ * @returns {Promise<string>} the file path.
+ */
+async function writeBundle(root, dirName, body) {
+  await mkdir(join(root, dirName), { recursive: true })
+  const file = join(root, dirName, 'SKILL.md')
+  await writeFile(file, body, 'utf8')
+  return file
+}
+
+/**
+ * Frontmatter block for a valid skill.
+ * @param {object} fields - frontmatter fields.
+ * @returns {string} the file contents.
+ */
+function skillFile(fields) {
+  const lines = ['---']
+  for (const [key, value] of Object.entries(fields)) lines.push(key + ': ' + value)
+  lines.push('---', '', '# body', 'instructions here', '')
+  return lines.join('\n')
+}
+
+function testFrontmatter() {
+  const parsed = parseFrontmatter([
+    '---',
+    'name: demo-skill',
+    'description: "A quoted, description"  ',
+    'whenToUse: >',
+    '  first line',
+    '  second line',
+    'longer: |',
+    '  line one',
+    '  line two',
+    'metadata:',
+    '  nested: 1',
+    'flag: yes # trailing comment',
+    '---',
+    '',
+    'body text',
+    '',
+  ].join('\n'))
+  assert.equal(parsed.hasFrontmatter, true)
+  assert.equal(parsed.data.name, 'demo-skill')
+  assert.equal(parsed.data.description, 'A quoted, description')
+  assert.equal(parsed.data.whenToUse, 'first line second line')
+  assert.equal(parsed.data.longer, 'line one\nline two')
+  assert.equal(parsed.data.metadata, null)
+  assert.equal(parsed.data.flag, 'yes')
+  assert.equal(parsed.body, 'body text\n')
+
+  const bare = parseFrontmatter('# no frontmatter\n')
+  assert.equal(bare.hasFrontmatter, false)
+  assert.deepEqual(bare.data, {})
+
+  assert.equal(readFlag('ON'), true)
+  assert.equal(readFlag('0'), false)
+  assert.equal(readFlag('maybe'), undefined)
+
+  assert.deepEqual(readInvocation({}), { valid: true, modelInvocable: true, userInvocable: true })
+  assert.deepEqual(readInvocation({ 'disable-model-invocation': 'true' }), { valid: true, modelInvocable: false, userInvocable: true })
+  assert.deepEqual(readInvocation({ 'user-invocable': 'no' }), { valid: true, modelInvocable: true, userInvocable: false })
+  assert.equal(readInvocation({ userInvocable: 'true' }).valid, false)
+  assert.equal(readInvocation({ 'user-invocable': 'perhaps' }).valid, false)
+  console.log('ok  frontmatter + invocation policy')
+}
+
+function testRoots() {
+  const rows = resolveRoots({
+    projectRoot: '/proj',
+    env: { DSH_HOME: '/home/.dsh', DSH_AGENTS_HOME: '/home/.agents' },
+    home: '/home',
+    customDirs: ['/extra/skills'],
+  })
+  assert.deepEqual(rows.map((row) => row.id), ['project-dsh', 'project-agents', 'custom-0', 'user-dsh', 'user-agents'])
+  assert.deepEqual(rows.map((row) => row.origin), ['dsh', 'shared', 'custom', 'dsh', 'shared'])
+  assert.deepEqual(rows.map((row) => row.rank), [100, 200, 300, 400, 500])
+  assert.equal(rows[0].root, '/proj/.dsh/skills')
+  assert.equal(rows[1].root, '/proj/.agents/skills')
+  assert.equal(rows[3].root, '/home/.dsh/skills')
+  assert.equal(rows[4].root, '/home/.agents/skills')
+  console.log('ok  root resolution keeps provider rank order')
+}
+
+async function withFixture(run) {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-skill-manager-'))
+  try {
+    const home = join(base, 'home')
+    const project = join(base, 'project')
+    await mkdir(join(project, '.git'), { recursive: true })
+    const userDsh = join(home, '.dsh', 'skills')
+    const userAgents = join(home, '.agents', 'skills')
+    const projectDsh = join(project, '.dsh', 'skills')
+    const projectAgents = join(project, '.agents', 'skills')
+    for (const root of [userDsh, userAgents, projectDsh, projectAgents]) await mkdir(root, { recursive: true })
+
+    await writeBundle(userDsh, 'shared-name', skillFile({ name: 'shared-name', description: 'dsh-only copy' }))
+    await writeBundle(userAgents, 'shared-name', skillFile({ name: 'shared-name', description: 'machine-wide copy' }))
+    await writeBundle(userAgents, 'public-only', skillFile({ name: 'public-only', description: 'shared with other agents' }))
+    await writeFile(join(userAgents, 'flat-one.md'), skillFile({ name: 'flat-one', description: 'a flat markdown skill' }), 'utf8')
+    await writeBundle(projectDsh, 'project-tool', skillFile({ name: 'project-tool', description: 'project scoped', 'disable-model-invocation': 'true' }))
+    await writeBundle(projectAgents, 'no-desc', skillFile({ name: 'no-desc' }))
+    await writeBundle(projectAgents, 'camel', skillFile({ name: 'camel', description: 'x', userInvocable: 'true' }))
+    await mkdir(join(base, 'linked', 'linked-skill'), { recursive: true })
+    await writeFile(join(base, 'linked', 'linked-skill', 'SKILL.md'), skillFile({ name: 'linked-skill', description: 'through a symlink' }), 'utf8')
+    await symlink(join(base, 'linked', 'linked-skill'), join(userDsh, 'linked-skill'), 'dir')
+
+    await run({
+      base,
+      home,
+      project,
+      env: { DSH_HOME: join(home, '.dsh'), DSH_AGENTS_HOME: join(home, '.agents') },
+    })
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+}
+
+async function testCatalog({ home, project, env }) {
+  assert.equal(await findProjectRoot(join(project, '.dsh', 'skills')), project)
+
+  const catalog = await collectCatalog({ cwd: project, env, home })
+  const byId = new Map(catalog.groups.map((group) => [group.id, group]))
+  assert.deepEqual([...byId.keys()], ['project-dsh', 'project-agents', 'user-dsh', 'user-agents', 'registry'])
+  assert.equal(byId.get('project-dsh').origin, 'dsh')
+  assert.equal(byId.get('user-agents').origin, 'shared')
+  assert.equal(byId.get('user-agents').counts.total, 3)
+  assert.equal(byId.get('user-dsh').counts.total, 2)
+  assert.equal(byId.get('project-agents').counts.invalid, 2, 'both malformed project skills stay listed')
+
+  const flat = byId.get('user-agents').skills.find((skill) => skill.name === 'flat-one')
+  assert.equal(flat.format, 'flat')
+  assert.equal(flat.valid, true)
+
+  const linked = byId.get('user-dsh').skills.find((skill) => skill.name === 'linked-skill')
+  assert.equal(linked.symlink, true)
+  assert.equal(linked.valid, true)
+
+  const winner = byId.get('user-dsh').skills.find((skill) => skill.name === 'shared-name')
+  const loser = byId.get('user-agents').skills.find((skill) => skill.name === 'shared-name')
+  assert.equal(winner.effective, true, 'the dsh root outranks the shared root')
+  assert.equal(loser.effective, false)
+  assert.equal(loser.shadowedBy, 'user-dsh')
+
+  const projectTool = byId.get('project-dsh').skills[0]
+  assert.equal(projectTool.modelInvocable, false)
+  assert.equal(projectTool.userInvocable, true)
+
+  const camel = byId.get('project-agents').skills.find((skill) => skill.slug === 'camel')
+  assert.equal(camel.valid, false)
+  assert.equal(camel.reason, 'camel-case-invocation-key')
+
+  assert.equal(catalog.totals.skills, 8)
+  assert.equal(catalog.totals.shadowed, 1)
+  assert.equal(catalog.totals.invalid, 2)
+  assert.equal(catalog.registry.available, false)
+  console.log('ok  catalog groups, symlinks, flat files, shadowing, invalid rows')
+}
+
+async function testRegistryMerge({ home, project, env }) {
+  const catalog = await collectCatalog({
+    cwd: project,
+    env,
+    home,
+    registry: {
+      complete: true,
+      skills: [
+        { name: 'shared-name', description: 'from the registry' },
+        { name: 'bundled-thing', description: 'no local file', provider: 'bundled' },
+      ],
+    },
+  })
+  const registryGroup = catalog.groups.find((group) => group.id === 'registry')
+  assert.deepEqual(registryGroup.skills.map((skill) => skill.name), ['bundled-thing'], 'on-disk names are not duplicated')
+  assert.equal(registryGroup.skills[0].provider, 'bundled')
+  const winner = catalog.groups.find((group) => group.id === 'user-dsh').skills.find((skill) => skill.name === 'shared-name')
+  assert.equal(winner.loaded, true, 'the effective copy is reported as loaded')
+  const loser = catalog.groups.find((group) => group.id === 'user-agents').skills.find((skill) => skill.name === 'shared-name')
+  assert.equal(loser.loaded, false)
+  console.log('ok  registry merge marks loaded and keeps runtime-only names')
+}
+
+async function testDetail({ home, project, env }) {
+  const detail = await loadSkillDetail({ source: 'user-agents', name: 'public-only', cwd: project, env, home })
+  assert.equal(detail.ok, true)
+  assert.match(detail.content, /shared with other agents/)
+  assert.equal(detail.truncated, false)
+  assert.equal(detail.skill.origin, 'shared')
+
+  assert.deepEqual(await loadSkillDetail({ source: 'user-agents', name: '../../etc/passwd', cwd: project, env, home }), { ok: false, error: 'invalid-name' })
+  assert.deepEqual(await loadSkillDetail({ source: 'user-agents', name: 'a/b', cwd: project, env, home }), { ok: false, error: 'invalid-name' })
+  assert.deepEqual(await loadSkillDetail({ source: 'nowhere', name: 'public-only', cwd: project, env, home }), { ok: false, error: 'unknown-source' })
+  assert.deepEqual(await loadSkillDetail({ source: 'project-dsh', name: 'public-only', cwd: project, env, home }), { ok: false, error: 'skill-not-found' })
+  console.log('ok  detail loading refuses paths, unknown sources and cross-source names')
+}
+
+function fakeResponse() {
+  const state = { status: 0, headers: null, body: '' }
+  return {
+    state,
+    writeHead: (status, headers) => { state.status = status; state.headers = headers },
+    end: (body) => { state.body = body ?? '' },
+  }
+}
+
+async function testRoutes() {
+  const routes = new Map()
+  apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
+  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list].sort())
+
+  assert.equal(isLoopbackAddress('127.0.0.1'), true)
+  assert.equal(isLoopbackAddress('::1'), true)
+  assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true)
+  assert.equal(isLoopbackAddress('10.0.0.4'), false)
+
+  const local = { method: 'GET', url: ROUTES.health, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3080' } }
+  const okRes = fakeResponse()
+  await routes.get(ROUTES.health)(local, okRes)
+  assert.equal(okRes.state.status, 200)
+  assert.equal(JSON.parse(okRes.state.body).ok, true)
+
+  const remoteRes = fakeResponse()
+  await routes.get(ROUTES.health)({ ...local, socket: { remoteAddress: '192.168.1.20' }, headers: { host: '192.168.1.20:3080' } }, remoteRes)
+  assert.equal(remoteRes.state.status, 403)
+
+  const postRes = fakeResponse()
+  await routes.get(ROUTES.list)({ ...local, method: 'POST' }, postRes)
+  assert.equal(postRes.state.status, 405)
+
+  const listRes = fakeResponse()
+  await routes.get(ROUTES.list)({ ...local, url: ROUTES.list }, listRes)
+  const payload = JSON.parse(listRes.state.body)
+  assert.equal(payload.ok, true)
+  assert.equal(Array.isArray(payload.groups), true)
+  assert.equal(payload.groups.at(-1).id, 'registry')
+
+  const badDetail = fakeResponse()
+  await routes.get(ROUTES.detail)({ ...local, url: ROUTES.detail + '?source=user-agents&name=' }, badDetail)
+  assert.equal(badDetail.state.status, 404)
+  console.log('ok  routes: loopback fence, method fence, list and detail shapes')
+}
+
+/**
+ * Serve the routes on a real loopback socket and read them back with fetch —
+ * the shape a browser actually sees, including the socket-level fence.
+ * @returns {Promise<void>} resolves once the server is closed.
+ */
+async function testOverRealSocket() {
+  const routes = new Map()
+  apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
+  const server = createServer((req, res) => {
+    const handler = routes.get(new URL(req.url, 'http://localhost').pathname)
+    if (handler === undefined) { res.writeHead(404).end(); return }
+    handler(req, res)
+  })
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const base = 'http://127.0.0.1:' + server.address().port
+  try {
+    const health = await (await fetch(base + ROUTES.health)).json()
+    assert.equal(health.ok, true)
+    assert.deepEqual(health.routes, ROUTES)
+
+    const listResponse = await fetch(base + ROUTES.list)
+    assert.equal(listResponse.status, 200)
+    assert.equal(listResponse.headers.get('content-type'), 'application/json; charset=utf-8')
+    const list = await listResponse.json()
+    assert.equal(list.ok, true)
+    assert.equal(typeof list.cwd, 'string')
+    assert.equal(list.groups.every((group) => typeof group.origin === 'string' && Array.isArray(group.skills)), true)
+
+    const rejected = await fetch(base + ROUTES.list, { method: 'POST' })
+    assert.equal(rejected.status, 405)
+
+    const firstSkill = list.groups.flatMap((group) => group.skills).find((skill) => skill.valid && typeof skill.path === 'string')
+    if (firstSkill !== undefined) {
+      const detail = await (await fetch(base + ROUTES.detail + '?source=' + encodeURIComponent(firstSkill.source) + '&name=' + encodeURIComponent(firstSkill.name))).json()
+      assert.equal(detail.ok, true)
+      assert.equal(typeof detail.content, 'string')
+      assert.equal(detail.skill.name, firstSkill.name)
+    }
+    console.log('ok  routes answer over a real loopback socket' + (firstSkill === undefined ? ' (no local skill to preview)' : ''))
+  } finally {
+    await new Promise((resolve) => { server.close(resolve) })
+  }
+}
+
+testFrontmatter()
+testRoots()
+await withFixture(async (fixture) => {
+  await testCatalog(fixture)
+  await testRegistryMerge(fixture)
+  await testDetail(fixture)
+})
+await testRoutes()
+await testOverRealSocket()
+console.log('\nhost half: all checks passed')

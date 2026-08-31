@@ -1,0 +1,12 @@
+# dsh-skill-manager bundle patch.
+#
+# This file is the `dsh.bundle.patch` layer of the package: installing through
+#
+#   dsh plugin --profile web add dsh-skill-manager@<version>
+#
+# reconciles `dsh.profile.bundles` and merges this single `insert` row, which
+# mounts the host half (the read-only skill catalog routes). The browser half is
+# loaded from the `./client` export by the web bundle (`dsh.client`).
+- insert:
+    - id: skill-manager
+      name: 'dsh-skill-manager'
