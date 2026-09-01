@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-manager",
-  "version": "0.2.0",
-  "description": "Skill management for DSH web: a left-tree entry between New Session and Workspaces that previews every skill grouped by source (machine-wide shared vs DSH-only) and switches per-skill agent loading.",
+  "version": "0.3.0",
+  "description": "Skill management for DSH web: a left-tree entry between New Session and Workspaces that previews every skill by source, and manages named skill groups with per-group switches, where only the active group is projected onto the skill files.",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -10,6 +10,7 @@
     "skill",
     "skills",
     "skill-manager",
+    "skill-groups",
     "skill-toggle"
   ],
   "license": "MIT",
@@ -43,7 +44,7 @@
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/client.js && node --check scripts/test-server.mjs && node --check scripts/smoke-client.mjs",
+    "check": "node --check lib/index.js && node --check lib/groups.js && node --check lib/client.js && node --check scripts/test-server.mjs && node --check scripts/smoke-client.mjs",
     "test": "node scripts/test-server.mjs && node scripts/smoke-client.mjs",
     "prepublishOnly": "npm run check && npm test"
   }

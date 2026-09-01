@@ -11,9 +11,14 @@ import { join } from 'node:path'
 
 import {
   ROUTES, apply, collectCatalog, findProjectRoot, isLoopbackAddress,
-  loadSkillDetail, parseFrontmatter, readFlag, readInvocation, readRegistry,
-  readSkillsService, resolveRoots, setFrontmatterFlag, setModelInvocation,
+  loadSkillDetail, parseFrontmatter, readFlag, readGroupView, readInvocation,
+  readRegistry, readSkillsService, resolveRoots, runGroupAction,
+  setFrontmatterFlag, setModelInvocation,
 } from '../lib/index.js'
+import {
+  DEFAULT_GROUP_ID, mutateStore, normalizeStore, parseRef, planApply,
+  resolveGroup, sanitizeRefs, storeFile,
+} from '../lib/groups.js'
 
 /**
  * A context double that enforces Cordis's inject fence: reading any service
@@ -256,7 +261,7 @@ function fakeResponse() {
 async function testRoutes() {
   const routes = new Map()
   apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
-  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list, ROUTES.toggle].sort())
+  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list, ROUTES.toggle, ROUTES.groups, ROUTES.groupsMutate].sort())
 
   assert.equal(isLoopbackAddress('127.0.0.1'), true)
   assert.equal(isLoopbackAddress('::1'), true)
@@ -583,15 +588,242 @@ async function testInjectFence() {
   console.log('ok  inject fence: optional skills service is probed, never read directly')
 }
 
+
+/* ------------------------------------------------------------------ *
+ * Groups
+ * ------------------------------------------------------------------ */
+
+/**
+ * The store normalizer: anything unusable is dropped, the built-in group is an
+ * invariant rather than a row that happens to be there.
+ * @returns {void}
+ */
+function testStoreNormalization() {
+  const fresh = normalizeStore(null)
+  assert.equal(fresh.groups.length, 1)
+  assert.equal(fresh.groups[0].id, DEFAULT_GROUP_ID)
+  assert.equal(fresh.groups[0].builtin, true)
+  assert.equal(fresh.groups[0].members, null, 'the built-in group is resolved against the catalog, not stored')
+  assert.equal(fresh.activeGroupId, DEFAULT_GROUP_ID)
+
+  const messy = normalizeStore({
+    activeGroupId: 'ghost',
+    groups: [
+      { id: 'g-1', name: '  Frontend  ', members: ['user-agents::a', 'user-agents::a', 'bad ref', 42, '../../etc::x'], disabled: ['user-agents::a'] },
+      { id: 'g-1', name: 'duplicate id' },
+      { id: 'bad id', name: 'x' },
+      null,
+      { id: DEFAULT_GROUP_ID, name: 'renamed', disabled: ['user-dsh::keep'] },
+    ],
+  })
+  assert.deepEqual(messy.groups.map((group) => group.id), [DEFAULT_GROUP_ID, 'g-1'])
+  assert.equal(messy.groups[0].name, DEFAULT_GROUP_ID, 'the built-in group cannot be renamed through the file either')
+  assert.deepEqual(messy.groups[0].disabled, ['user-dsh::keep'], 'its switches do survive a reload')
+  assert.equal(messy.groups[1].name, 'Frontend')
+  assert.deepEqual(messy.groups[1].members, ['user-agents::a'], 'malformed references never enter a group')
+  assert.equal(messy.activeGroupId, DEFAULT_GROUP_ID, 'an active id with no group falls back')
+
+  assert.deepEqual(parseRef('user-agents::flat-one'), { source: 'user-agents', name: 'flat-one' })
+  assert.equal(parseRef('user-agents::../escape'), null)
+  assert.equal(parseRef('user-agents:flat-one'), null)
+  assert.equal(parseRef(42), null)
+  assert.deepEqual(sanitizeRefs(['a::b', 'a::b', '/etc/passwd']), ['a::b'])
+  console.log('ok  group store normalizes, de-duplicates and refuses path-like references')
+}
+
+/**
+ * The pure mutation surface, including everything it must refuse.
+ * @returns {void}
+ */
+function testMutations() {
+  const base = normalizeStore(null)
+  const created = mutateStore(base, { action: 'create', name: 'Frontend', description: 'ui work', refs: ['user-dsh::alpha'] })
+  assert.equal(created.ok, true)
+  assert.equal(created.applies, false, 'a new group is not active, so nothing is written')
+  const id = created.groupId
+  const store = created.store
+  assert.equal(store.groups.length, 2)
+
+  assert.equal(mutateStore(store, { action: 'create', name: 'frontend' }).error, 'duplicate-name')
+  assert.equal(mutateStore(store, { action: 'create', name: '   ' }).error, 'invalid-name')
+  assert.equal(mutateStore(store, { action: 'delete', id: DEFAULT_GROUP_ID }).error, 'builtin-group-locked')
+  assert.equal(mutateStore(store, { action: 'update', id: DEFAULT_GROUP_ID, name: 'renamed' }).error, 'builtin-group-locked')
+  assert.equal(mutateStore(store, { action: 'add-members', id: DEFAULT_GROUP_ID, refs: ['user-dsh::alpha'] }).error, 'builtin-group-covers-all')
+  assert.equal(mutateStore(store, { action: 'toggle', id: 'nope', ref: 'user-dsh::alpha', enabled: false }).error, 'unknown-group')
+  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::../x', enabled: false }).error, 'invalid-ref')
+  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::alpha', enabled: 'yes' }).error, 'invalid-enabled')
+  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::stranger', enabled: false }).error, 'not-a-member')
+  assert.equal(mutateStore(store, { action: 'whatever', id }).error, 'unknown-action')
+
+  const off = mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::alpha', enabled: false })
+  assert.equal(off.ok, true)
+  assert.equal(off.applies, false, 'switching inside an inactive group never touches a file')
+  assert.deepEqual(off.store.groups[1].disabled, ['user-dsh::alpha'])
+  // The same skill in the built-in group is untouched: groups are independent.
+  assert.deepEqual(off.store.groups[0].disabled, [])
+
+  const added = mutateStore(off.store, { action: 'add-members', id, refs: ['user-dsh::beta', 'user-dsh::alpha'] })
+  assert.deepEqual(added.store.groups[1].members, ['user-dsh::alpha', 'user-dsh::beta'], 'adding is idempotent and ordered')
+  const removed = mutateStore(added.store, { action: 'remove-members', id, refs: ['user-dsh::alpha'] })
+  assert.deepEqual(removed.store.groups[1].members, ['user-dsh::beta'])
+  assert.deepEqual(removed.store.groups[1].disabled, [], 'a removed member takes its switch with it')
+
+  const activated = mutateStore(removed.store, { action: 'activate', id })
+  assert.equal(activated.store.activeGroupId, id)
+  assert.equal(activated.applies, true)
+  const deleted = mutateStore(activated.store, { action: 'delete', id })
+  assert.equal(deleted.store.activeGroupId, DEFAULT_GROUP_ID, 'deleting the active group falls back to default')
+  assert.equal(deleted.applies, true)
+  console.log('ok  group mutations: create, rename, membership, switches, activation, refusals')
+}
+
+/**
+ * Groups end to end against real skill files: the store persists, only the
+ * ACTIVE group reaches disk, and default restores what it found.
+ * @param {{ home: string, project: string, env: object }} fixture - the fixture.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function testGroupsOverFiles({ home, project, env }) {
+  const where = { cwd: project, env, home }
+  const publicOnly = join(home, '.agents', 'skills', 'public-only', 'SKILL.md')
+  const projectTool = join(project, '.dsh', 'skills', 'project-tool', 'SKILL.md')
+  const beforePublic = await readFile(publicOnly, 'utf8')
+
+  const first = await readGroupView(where)
+  assert.equal(first.activeGroupId, DEFAULT_GROUP_ID)
+  assert.equal(first.groups.length, 1)
+  const builtin = first.groups[0]
+  assert.equal(builtin.coversAll, true)
+  assert.equal(builtin.counts.total, 8, 'the default group holds every catalogued skill')
+  assert.deepEqual(builtin.members.filter((row) => !row.enabled).map((row) => row.ref), ['project-dsh::project-tool'],
+    'first run seeds the default switches from the files, changing nothing')
+  assert.deepEqual(first.pending, { enable: [], disable: [] }, 'a seeded default is already what the files say')
+  assert.equal(JSON.parse(await readFile(storeFile({ env, home }), 'utf8')).version, 1, 'the store is persisted')
+
+  // A second group with two members, created while default stays active.
+  const created = await runGroupAction({
+    action: 'create',
+    name: 'Docs only',
+    description: 'a narrow profile',
+    refs: ['user-agents::public-only', 'user-agents::flat-one'],
+  }, where)
+  assert.equal(created.ok, true)
+  const narrow = created.groups.find((group) => group.id === created.groupId)
+  assert.equal(narrow.counts.total, 2)
+  assert.equal(created.activeGroupId, DEFAULT_GROUP_ID)
+  assert.equal(await readFile(publicOnly, 'utf8'), beforePublic, 'creating a group writes no skill file')
+
+  // Switching a skill off inside the INACTIVE group is remembered only.
+  const switched = await runGroupAction({ action: 'toggle', id: created.groupId, ref: 'user-agents::flat-one', enabled: false }, where)
+  assert.equal(switched.ok, true)
+  assert.equal(switched.applied, null, 'an inactive group never projects')
+  assert.equal(switched.groups.find((group) => group.id === created.groupId).counts.disabled, 1)
+  assert.equal(switched.groups.find((group) => group.id === DEFAULT_GROUP_ID).members
+    .find((row) => row.ref === 'user-agents::flat-one').enabled, true, 'the same skill stays on in the other group')
+  assert.match(await readFile(join(home, '.agents', 'skills', 'flat-one.md'), 'utf8'), /^name: flat-one$/m)
+  assert.doesNotMatch(await readFile(join(home, '.agents', 'skills', 'flat-one.md'), 'utf8'), new RegExp('^' + FLAG, 'm'))
+
+  // Activating it projects: its enabled member stays on, everything else off.
+  const activated = await runGroupAction({ action: 'activate', id: created.groupId }, where)
+  assert.equal(activated.ok, true)
+  assert.equal(activated.activeGroupId, created.groupId)
+  assert.equal(activated.applied.ok, true)
+  assert.deepEqual(activated.pending, { enable: [], disable: [] }, 'after a projection nothing is left to write')
+  assert.doesNotMatch(await readFile(publicOnly, 'utf8'), new RegExp('^' + FLAG, 'm'), 'an enabled member keeps model invocation')
+  assert.match(await readFile(join(home, '.agents', 'skills', 'flat-one.md'), 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'), 'a member switched off is disabled')
+  assert.match(await readFile(join(home, '.dsh', 'skills', 'shared-name', 'SKILL.md'), 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'), 'a non-member is disabled')
+
+  // Back to default: the file states it was seeded with come back.
+  const restored = await runGroupAction({ action: 'activate', id: DEFAULT_GROUP_ID }, where)
+  assert.equal(restored.ok, true)
+  assert.equal(await readFile(publicOnly, 'utf8'), beforePublic, 'a round trip restores the original bytes')
+  assert.doesNotMatch(await readFile(join(home, '.agents', 'skills', 'flat-one.md'), 'utf8'), new RegExp('^' + FLAG, 'm'))
+  assert.match(await readFile(projectTool, 'utf8'), new RegExp('^' + FLAG + ': true$', 'm'), 'a skill disabled before the plugin ran stays disabled')
+
+  // A member whose file disappeared is reported, never silently dropped.
+  const ghost = await runGroupAction({ action: 'add-members', id: created.groupId, refs: ['user-dsh::not-installed'] }, where)
+  const ghostRow = ghost.groups.find((group) => group.id === created.groupId).members.find((row) => row.ref === 'user-dsh::not-installed')
+  assert.equal(ghostRow.missing, true)
+  assert.equal(ghostRow.onDisk, null)
+
+  const gone = await runGroupAction({ action: 'delete', id: created.groupId }, where)
+  assert.equal(gone.groups.length, 1)
+  assert.equal(gone.activeGroupId, DEFAULT_GROUP_ID)
+  console.log('ok  groups persist, stay independent, and only the active one reaches the files')
+}
+
+/**
+ * The group routes: read is GET-only, writes are POST-only, both loopback-only.
+ * @param {{ home: string, project: string, env: object }} fixture - the fixture.
+ * @returns {Promise<void>} resolves when the checks pass.
+ */
+async function testGroupRoutes({ project, env }) {
+  const saved = { DSH_HOME: process.env.DSH_HOME, DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME }
+  process.env.DSH_HOME = env.DSH_HOME
+  process.env.DSH_AGENTS_HOME = env.DSH_AGENTS_HOME
+  try {
+    const routes = new Map()
+    apply({ webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
+    const local = { socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3080' } }
+
+    const readRes = fakeResponse()
+    await routes.get(ROUTES.groups)({ ...local, method: 'GET', url: ROUTES.groups + '?cwd=' + encodeURIComponent(project) }, readRes)
+    assert.equal(readRes.state.status, 200)
+    const view = JSON.parse(readRes.state.body)
+    assert.equal(view.ok, true)
+    assert.equal(view.groups[0].id, DEFAULT_GROUP_ID)
+
+    const wrongMethod = fakeResponse()
+    await routes.get(ROUTES.groups)({ ...local, method: 'POST', url: ROUTES.groups }, wrongMethod)
+    assert.equal(wrongMethod.state.status, 405)
+
+    const remote = fakeResponse()
+    await routes.get(ROUTES.groupsMutate)({
+      ...local, method: 'POST', url: ROUTES.groupsMutate, socket: { remoteAddress: '192.168.1.20' }, headers: { host: '192.168.1.20:3080' },
+    }, remote)
+    assert.equal(remote.state.status, 403, 'LAN callers cannot edit groups')
+
+    const call = async (body) => {
+      const res = fakeResponse()
+      const req = Readable.from([Buffer.from(JSON.stringify(body), 'utf8')])
+      req.method = 'POST'
+      req.url = ROUTES.groupsMutate
+      req.socket = local.socket
+      req.headers = local.headers
+      await routes.get(ROUTES.groupsMutate)(req, res)
+      return { status: res.state.status, payload: JSON.parse(res.state.body) }
+    }
+    const bad = await call({ action: 'delete', id: DEFAULT_GROUP_ID, cwd: project })
+    assert.equal(bad.status, 400)
+    assert.equal(bad.payload.error, 'builtin-group-locked')
+
+    const made = await call({ action: 'create', name: 'Route group', cwd: project })
+    assert.equal(made.status, 200)
+    assert.equal(made.payload.groups.length, 2)
+    const removed = await call({ action: 'delete', id: made.payload.groupId, cwd: project })
+    assert.equal(removed.payload.groups.length, 1)
+    console.log('ok  group routes: read fence, write fence, real store round trip')
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 testFrontmatter()
 testFrontmatterRewrite()
 testRoots()
+testStoreNormalization()
+testMutations()
 await withFixture(async (fixture) => {
   await testCatalog(fixture)
   await testRegistryMerge(fixture)
   await testDetail(fixture)
   await testSwitch(fixture)
   await testSwitchRoute(fixture)
+  await testGroupsOverFiles(fixture)
+  await testGroupRoutes(fixture)
 })
 await testRoutes()
 await testInjectFence()

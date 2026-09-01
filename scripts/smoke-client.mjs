@@ -122,6 +122,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
 assert.match(source, /\/api\/skill-manager\/list/, 'must call the host list route')
 assert.match(source, /\/api\/skill-manager\/detail/, 'must call the host detail route')
+assert.match(source, /\/api\/skill-manager\/groups\/mutate/, 'must call the host group routes')
 assert.match(source, /regionArea/, 'must anchor on the workspace browser region')
 
 new Function(source)()
@@ -134,7 +135,11 @@ const client = entry.factory((specifier) => {
   throw new Error('unexpected require: ' + specifier)
 })
 
-for (const name of ['apply', 'inject', 'buildBuckets', 'visibleSkills', 'skillBadges', 'sidebarInsertionAnchor', 'CatalogView', 'SkillManagerPanel']) {
+for (const name of [
+  'apply', 'inject', 'buildBuckets', 'visibleSkills', 'skillBadges', 'sidebarInsertionAnchor',
+  'CatalogView', 'GroupsView', 'SkillSwitch', 'MembershipChips', 'SkillManagerPanel',
+  'memberRows', 'candidateRows', 'groupsContaining', 'activationImpact', 'refOf',
+]) {
   assert.equal(typeof client[name], name === 'inject' ? 'object' : 'function', 'missing export: ' + name)
 }
 assert.deepEqual(client.inject, ['slots', 'locale'])
@@ -408,15 +413,15 @@ const enabledRow = skill({ name: 'on-skill', source: 'user-agents', origin: 'sha
 const disabledRow = skill({ name: 'off-skill', source: 'user-agents', origin: 'shared', modelInvocable: false })
 
 let toggled = null
-const onToggle = (skillRow, next) => { toggled = { name: skillRow.name, next } }
+const onToggle = (next) => { toggled = next }
 
-const onSwitch = findByClass(client.InvocationSwitch({ skill: enabledRow, pending: undefined, failed: null, onToggle }), 'dsm_switch')
+const onSwitch = findByClass(client.SkillSwitch({ name: 'on-skill', on: true, pending: undefined, failed: null, onToggle }), 'dsm_switch')
 assert.equal(onSwitch.props['aria-checked'], 'true')
 assert.equal(onSwitch.props['data-on'], true)
 assert.equal(onSwitch.props.disabled, false)
 assert.ok(onSwitch.props.title.includes('Agent 可以加载'), 'the tooltip explains the enabled state')
 
-const offSwitch = findByClass(client.InvocationSwitch({ skill: disabledRow, pending: undefined, failed: null, onToggle }), 'dsm_switch')
+const offSwitch = findByClass(client.SkillSwitch({ name: 'off-skill', on: false, pending: undefined, failed: null, onToggle }), 'dsm_switch')
 assert.equal(offSwitch.props['aria-checked'], 'false')
 assert.equal(offSwitch.props['data-on'], undefined)
 assert.ok(offSwitch.props.title.includes('Agent 看不到它'), 'the tooltip explains the disabled state')
@@ -424,22 +429,22 @@ assert.ok(offSwitch.props.title.includes('Agent 看不到它'), 'the tooltip exp
 // Clicking asks for the opposite state and never falls through to row selection.
 const firstEvent = clickEvent()
 onSwitch.props.onClick(firstEvent)
-assert.deepEqual(toggled, { name: 'on-skill', next: false }, 'an enabled switch asks to disable')
+assert.equal(toggled, false, 'an enabled switch asks to disable')
 assert.equal(firstEvent.stopped, true, 'the click must not also select the row')
 offSwitch.props.onClick(clickEvent())
-assert.deepEqual(toggled, { name: 'off-skill', next: true }, 'a disabled switch asks to enable')
+assert.equal(toggled, true, 'a disabled switch asks to enable')
 
 // While a write is in flight the control shows the pending value and is inert.
 toggled = null
-const busy = findByClass(client.InvocationSwitch({ skill: enabledRow, pending: false, failed: null, onToggle }), 'dsm_switch')
-assert.equal(busy.props['aria-checked'], 'false', 'the pending value is rendered')
-assert.equal(busy.props['data-busy'], true)
-assert.equal(busy.props.disabled, true)
-busy.props.onClick(clickEvent())
+const busySwitch = findByClass(client.SkillSwitch({ name: 'on-skill', on: true, pending: false, failed: null, onToggle }), 'dsm_switch')
+assert.equal(busySwitch.props['aria-checked'], 'false', 'the pending value is rendered')
+assert.equal(busySwitch.props['data-busy'], true)
+assert.equal(busySwitch.props.disabled, true)
+busySwitch.props.onClick(clickEvent())
 assert.equal(toggled, null, 'a busy switch ignores clicks')
 
 // A skill that cannot be parsed has no file worth rewriting.
-const lockedTree = client.InvocationSwitch({ skill: brokenSkill, pending: undefined, failed: null, onToggle })
+const lockedTree = client.SkillSwitch({ name: 'broken-skill', on: false, locked: true, lockedReason: '缺少 description', onToggle })
 const locked = findByClass(lockedTree, 'dsm_switch')
 assert.equal(locked.props.disabled, true)
 assert.ok(texts(lockedTree).some((line) => line.includes('无法切换')), 'the locked reason is shown')
@@ -447,34 +452,233 @@ locked.props.onClick(clickEvent())
 assert.equal(toggled, null, 'a locked switch ignores clicks')
 
 // A failed write is reported next to the control, not swallowed.
-const failedTree = client.InvocationSwitch({ skill: enabledRow, pending: undefined, failed: 'write-failed:EACCES', onToggle })
+const failedTree = client.SkillSwitch({ name: 'on-skill', on: true, pending: undefined, failed: 'write-failed:EACCES', onToggle })
 assert.ok(texts(failedTree).some((line) => line.includes('write-failed:EACCES')), 'the error reaches the user')
 console.log('ok  switch: state, pending, locked, failure and click isolation')
 
-// Every list row gets a switch, and the preview head gets the labelled one.
-const switchView = client.CatalogView({
-  data: {
-    ...data,
-    groups: [group({ id: 'user-agents', origin: 'shared', root: '/Users/demo/.agents/skills', skills: [enabledRow, disabledRow] })],
-  },
-  selectedSource: 'all',
-  onSelectSource: () => {},
+/* ------------------------------ groups ------------------------------ */
+
+const catalog = {
+  ...data,
+  totals: { skills: 2, effective: 2, shadowed: 0, invalid: 0, sources: 1 },
+  groups: [group({ id: 'user-agents', origin: 'shared', root: '/Users/demo/.agents/skills', skills: [enabledRow, disabledRow] })],
+}
+
+/**
+ * One member row double.
+ * @param {object} fields - overrides.
+ * @returns {object} the member.
+ */
+function member(fields) {
+  return {
+    ref: 'user-agents::' + fields.name,
+    source: 'user-agents',
+    name: fields.name,
+    enabled: fields.enabled ?? true,
+    missing: fields.missing ?? false,
+    valid: fields.valid ?? true,
+    onDisk: fields.onDisk ?? true,
+  }
+}
+
+/**
+ * One resolved group double.
+ * @param {object} fields - overrides.
+ * @returns {object} the group view row.
+ */
+function groupView(fields) {
+  const members = fields.members ?? []
+  return {
+    id: fields.id,
+    name: fields.name,
+    description: fields.description ?? '',
+    builtin: fields.builtin ?? false,
+    coversAll: fields.coversAll ?? false,
+    createdAt: 1767225600000,
+    updatedAt: 1767225600000,
+    members,
+    counts: {
+      total: members.length,
+      enabled: members.filter((row) => row.enabled).length,
+      disabled: members.filter((row) => !row.enabled).length,
+      missing: members.filter((row) => row.missing).length,
+    },
+  }
+}
+
+const groupsView = {
+  activeGroupId: 'default',
+  defaultGroupId: 'default',
+  store: '/Users/demo/.dsh/skill-manager/groups.json',
+  pending: { enable: [], disable: [] },
+  groups: [
+    groupView({
+      id: 'default',
+      name: 'default',
+      builtin: true,
+      coversAll: true,
+      members: [member({ name: 'on-skill' }), member({ name: 'off-skill', enabled: false, onDisk: false })],
+    }),
+    groupView({
+      id: 'g-1',
+      name: 'Docs only',
+      description: '窄配置',
+      members: [member({ name: 'on-skill' })],
+    }),
+  ],
+}
+
+assert.deepEqual(client.memberRows(catalog, groupsView.groups[0], '').map((row) => row.ref), ['user-agents::on-skill', 'user-agents::off-skill'])
+assert.deepEqual(client.memberRows(catalog, groupsView.groups[0], 'off').map((row) => row.name), ['off-skill'], 'members are searchable')
+assert.deepEqual(client.candidateRows(catalog, groupsView.groups[1], '').map((row) => row.name), ['off-skill'], 'only skills outside the group can be added')
+assert.deepEqual(client.candidateRows(catalog, groupsView.groups[0], ''), [], 'the default group already holds everything')
+assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::on-skill').map((row) => row.id), ['default', 'g-1'])
+assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::off-skill').map((row) => row.id), ['default'])
+
+// The narrow group would disable the one skill it does not include.
+assert.deepEqual(client.activationImpact(catalog, groupsView.groups[1]), { enable: 0, disable: 0 },
+  'off-skill is already disabled on disk, so activating changes nothing')
+const wideGroup = groupView({ id: 'g-2', name: 'Wide', members: [member({ name: 'on-skill' }), member({ name: 'off-skill' })] })
+assert.deepEqual(client.activationImpact(catalog, wideGroup), { enable: 1, disable: 0 }, 'a group can also switch a skill back on')
+console.log('ok  group helpers: membership, candidates, activation impact')
+
+let action = null
+const groupHandlers = {
+  onSelect: (id) => { action = { select: id } },
+  onToggleMember: (row, next) => { action = { toggle: row.ref, next } },
+  onAddMember: (ref) => { action = { add: ref } },
+  onRemoveMember: (ref) => { action = { remove: ref } },
+  onAddMode: (next) => { action = { addMode: next } },
+  onStartCreate: () => { action = { create: true } },
+  onStartEdit: (row) => { action = { edit: row.id } },
+  onAskDelete: (id) => { action = { askDelete: id } },
+  onConfirmDelete: (id) => { action = { delete: id } },
+  onCancelDelete: () => {},
+  onAskActivate: (id) => { action = { askActivate: id } },
+  onConfirmActivate: (id) => { action = { activate: id } },
+  onCancelActivate: () => {},
+  onEditorField: () => {},
+  onSubmitEditor: () => {},
+  onCancelEditor: () => {},
+  onSelectSkill: () => {},
+  onCopyPath: () => {},
+}
+
+const groupsTree = client.GroupsView({
+  data: catalog,
+  view: groupsView,
+  selectedGroupId: 'default',
   query: '',
   onQuery: () => {},
-  selectedSkill: disabledRow,
-  onSelectSkill: () => {},
+  addMode: false,
+  editor: null,
+  deleting: null,
+  activating: null,
+  selectedSkill: enabledRow,
   detail: { status: 'ready', content: 'body', truncated: false },
-  onCopyPath: () => {},
   copied: false,
-  pending: {},
-  failures: {},
-  onToggle,
+  busy: false,
+  memberPending: {},
+  memberFailures: {},
+  error: null,
+  ...groupHandlers,
 })
-assert.equal(collectByClass(switchView, 'dsm_switch').length, 3, 'two list rows plus the preview head')
-const switchText = texts(switchView).join('\n')
-assert.ok(switchText.includes('Agent 可加载'), 'the preview switch is labelled')
-assert.ok(switchText.includes('已停用'), 'the preview states the current stance')
-console.log('ok  switch is wired into every list row and the preview head')
+const groupsText = texts(groupsTree).join('\n')
+for (const expected of ['技能分组 (2)', '新建分组', 'default', 'Docs only', '生效中', '2 个技能 · 1 开 · 1 关', 'default 分组固定包含全部技能', '/Users/demo/.dsh/skill-manager/groups.json']) {
+  assert.ok(groupsText.includes(expected), 'groups view must render: ' + expected)
+}
+// Two member rows carry a switch, and the preview head carries the labelled one.
+assert.equal(collectByClass(groupsTree, 'dsm_switch').length, 3)
+assert.ok(groupsText.includes('在本分组内启用'), 'the preview switch is labelled')
+
+// The built-in group offers no membership edits at all.
+assert.equal(groupsText.includes('添加技能'), false, 'the default group cannot take new members')
+assert.equal(groupsText.includes('移出'), false, 'the default group cannot lose members')
+
+// Flipping a member reports the reference and the requested state.
+const memberSwitches = collectByClass(groupsTree, 'dsm_switch')
+memberSwitches[0].props.onClick(clickEvent())
+assert.deepEqual(action, { toggle: 'user-agents::on-skill', next: false }, 'switching a member is a group-local edit')
+
+const narrowTree = client.GroupsView({
+  data: catalog,
+  view: groupsView,
+  selectedGroupId: 'g-1',
+  query: '',
+  onQuery: () => {},
+  addMode: false,
+  editor: null,
+  deleting: null,
+  activating: 'g-1',
+  selectedSkill: null,
+  detail: null,
+  copied: false,
+  busy: false,
+  memberPending: {},
+  memberFailures: {},
+  error: null,
+  ...groupHandlers,
+})
+const narrowText = texts(narrowTree).join('\n')
+for (const expected of ['添加技能', '移出', '编辑', '删除', '设为生效分组', '该分组当前未生效', '将启用 0 个、停用 0 个技能文件。']) {
+  assert.ok(narrowText.includes(expected), 'a custom group must offer: ' + expected)
+}
+console.log('ok  groups view: rows, counts, per-group switches and guarded actions')
+
+const addTree = client.GroupsView({
+  data: catalog,
+  view: groupsView,
+  selectedGroupId: 'g-1',
+  query: '',
+  onQuery: () => {},
+  addMode: true,
+  editor: null,
+  deleting: null,
+  activating: null,
+  selectedSkill: null,
+  detail: null,
+  copied: false,
+  busy: false,
+  memberPending: {},
+  memberFailures: {},
+  error: null,
+  ...groupHandlers,
+})
+const addText = texts(addTree).join('\n')
+assert.ok(addText.includes('返回成员列表'))
+assert.ok(addText.includes('off-skill'), 'the picker lists what is missing from the group')
+assert.equal(addText.includes('on-skill'), false, 'a skill already in the group is not offered again')
+const addButton = collectByClass(addTree, 'dsm_miniButton').find((node) => node.props.children === '加入')
+addButton.props.onClick(clickEvent())
+assert.deepEqual(action, { add: 'user-agents::off-skill' })
+console.log('ok  groups view: the picker adds catalog skills to the selected group')
+
+/* --------------------------- membership chips ----------------------- */
+
+let membership = null
+const chips = client.MembershipChips({
+  view: groupsView,
+  skill: disabledRow,
+  busy: false,
+  onToggleMembership: (row, inside) => { membership = { group: row.id, inside } },
+})
+const chipButtons = collectByClass(chips, 'dsm_chip')
+assert.equal(chipButtons.length, 2, 'one locked chip for default, one per custom group')
+assert.equal(chipButtons[0].props.disabled, true, 'the default group is not a choice')
+assert.equal(chipButtons[1].props['data-on'], undefined, 'off-skill is not in the narrow group')
+chipButtons[1].props.onClick(clickEvent())
+assert.deepEqual(membership, { group: 'g-1', inside: true }, 'clicking an outside chip adds the skill')
+
+const insideChips = collectByClass(client.MembershipChips({
+  view: groupsView,
+  skill: enabledRow,
+  busy: false,
+  onToggleMembership: (row, inside) => { membership = { group: row.id, inside } },
+}), 'dsm_chip')
+assert.equal(insideChips[1].props['data-on'], true)
+insideChips[1].props.onClick(clickEvent())
+assert.deepEqual(membership, { group: 'g-1', inside: false }, 'clicking a member chip removes the skill')
+console.log('ok  catalog preview moves a skill in and out of groups')
 
 /* ------------------------------ panel ------------------------------- */
 
