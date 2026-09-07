@@ -129,9 +129,10 @@ new Function(source)()
 const entry = globalThis.__captured
 assert.equal(entry.id, 'dsh-skill-manager')
 
+let renderedPanel = null
 const client = entry.factory((specifier) => {
   if (specifier === 'react') return react
-  if (specifier === 'react-dom/client') return { createRoot: () => ({ render: () => {}, unmount: () => {} }) }
+  if (specifier === 'react-dom/client') return { createRoot: () => ({ render: tree => { renderedPanel = tree }, unmount: () => { renderedPanel = null } }) }
   throw new Error('unexpected require: ' + specifier)
 })
 
@@ -142,7 +143,7 @@ for (const name of [
 ]) {
   assert.equal(typeof client[name], name === 'inject' ? 'object' : 'function', 'missing export: ' + name)
 }
-assert.deepEqual(client.inject, ['slots', 'locale'])
+assert.deepEqual(client.inject, ['slots', 'locale', 'sessions'])
 assert.deepEqual(Object.keys(client.zh).sort(), Object.keys(client.en).sort(), 'dictionaries must share one key set')
 console.log('ok  module loads through the stub loader with matching dictionaries')
 
@@ -419,7 +420,7 @@ const onSwitch = findByClass(client.SkillSwitch({ name: 'on-skill', on: true, pe
 assert.equal(onSwitch.props['aria-checked'], 'true')
 assert.equal(onSwitch.props['data-on'], true)
 assert.equal(onSwitch.props.disabled, false)
-assert.ok(onSwitch.props.title.includes('Agent 可以加载'), 'the tooltip explains the enabled state')
+assert.ok(onSwitch.props.title.includes('文件原有的调用限制'), 'the tooltip explains the enabled state')
 
 const offSwitch = findByClass(client.SkillSwitch({ name: 'off-skill', on: false, pending: undefined, failed: null, onToggle }), 'dsm_switch')
 assert.equal(offSwitch.props['aria-checked'], 'false')
@@ -536,10 +537,10 @@ assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::on-skill').ma
 assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::off-skill').map((row) => row.id), ['default'])
 
 // The narrow group would disable the one skill it does not include.
-assert.deepEqual(client.activationImpact(catalog, groupsView.groups[1]), { enable: 0, disable: 0 },
+assert.deepEqual(client.activationImpact(catalog, groupsView.groups[1]), { enable: 1, disable: 1 },
   'off-skill is already disabled on disk, so activating changes nothing')
 const wideGroup = groupView({ id: 'g-2', name: 'Wide', members: [member({ name: 'on-skill' }), member({ name: 'off-skill' })] })
-assert.deepEqual(client.activationImpact(catalog, wideGroup), { enable: 1, disable: 0 }, 'a group can also switch a skill back on')
+assert.deepEqual(client.activationImpact(catalog, wideGroup), { enable: 2, disable: 0 }, 'a group can also switch a skill back on')
 console.log('ok  group helpers: membership, candidates, activation impact')
 
 let action = null
@@ -620,7 +621,7 @@ const narrowTree = client.GroupsView({
   ...groupHandlers,
 })
 const narrowText = texts(narrowTree).join('\n')
-for (const expected of ['添加技能', '移出', '编辑', '删除', '设为生效分组', '该分组当前未生效', '将启用 0 个、停用 0 个技能文件。']) {
+for (const expected of ['添加技能', '移出', '编辑', '删除', '应用到本会话', '该分组仅属于本会话', '本会话选择 1 个、排除 1 个本地技能。']) {
   assert.ok(narrowText.includes(expected), 'a custom group must offer: ' + expected)
 }
 console.log('ok  groups view: rows, counts, per-group switches and guarded actions')
@@ -688,6 +689,29 @@ assert.ok(panelText.includes('技能管理'), 'panel head carries the plugin tit
 assert.ok(panelText.includes('正在读取技能…'), 'panel starts in its loading state')
 assert.ok(panelText.includes('刷新'))
 console.log('ok  panel renders its loading state')
+
+/* Session navigation remounts the panel and removes its subscription on dispose. */
+let selectedSession = 'session-a'
+let selectionListener
+let unsubscribed = false
+const panelMount = client.mountPanel(null, { list: {
+  getSnapshot: () => ({ current: selectedSession }),
+  subscribe: listener => { selectionListener = listener; return () => { unsubscribed = true } },
+} })
+panelMount.open()
+assert.equal(renderedPanel.props.sessionId, 'session-a')
+assert.equal(renderedPanel.props.key, 'session-a')
+selectedSession = 'session-b'
+selectionListener()
+assert.equal(renderedPanel.props.sessionId, 'session-b')
+assert.equal(renderedPanel.props.key, 'session-b', 'new session cannot reuse previous request state')
+selectedSession = undefined
+selectionListener()
+assert.ok(texts(renderedPanel).join(' ').includes('请先打开一个会话'))
+panelMount.dispose()
+assert.equal(unsubscribed, true)
+assert.equal(renderedPanel, null)
+console.log('ok  session selection, keyed remount, no-session UI and subscription cleanup')
 
 /* ------------------------------ apply ------------------------------- */
 

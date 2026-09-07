@@ -5,7 +5,7 @@
 #   dsh plugin --profile web add dsh-skill-manager@<version>
 #
 # reconciles `dsh.profile.bundles` and merges this single `insert` row, which
-# mounts the host half (the read-only skill catalog routes). The browser half is
+# mounts the host half (catalog routes, session configuration and read-time skill filtering). The browser half is
 # loaded from the `./client` export by the web bundle (`dsh.client`).
 - insert:
     - id: skill-manager
