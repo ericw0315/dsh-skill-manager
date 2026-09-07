@@ -14,6 +14,10 @@ The built-in `default` group includes all currently discovered local skills. Its
 
 Selection never overrides a file's existing `disable-model-invocation` or `user-invocable` policy.
 
+Add skills in batches, keeping selections across searches or selecting all current results. A shared status bar reports saving, success and errors. `⌘/Ctrl + K` focuses search; `Esc` clears an active search before returning from preview, leaving the picker or closing the panel. Group forms support Enter to save.
+
+Wide screens show groups/sources, skills and preview side by side. Narrow screens use a detail view with a back button. File metadata expands on demand.
+
 ## Implementation
 
 The browser reads the current ID from `sessions.list`. Group requests carry that ID; the host resolves cwd from the live Agent or `sessionQuery`, ignoring a browser-supplied cwd.

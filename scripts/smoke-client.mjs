@@ -654,6 +654,53 @@ addButton.props.onClick(clickEvent())
 assert.deepEqual(action, { add: 'user-agents::off-skill' })
 console.log('ok  groups view: the picker adds catalog skills to the selected group')
 
+// Batch selection includes earlier searches, deduplicates visible results,
+// and sends nothing until the explicit add action.
+let batchSelection = ['user-agents::from-another-search']
+let batchAdded = false
+const batchTree = client.GroupsView({
+  data: catalog, view: groupsView, selectedGroupId: 'g-1', query: 'off', onQuery: () => {},
+  addMode: true, selectedSkill: null, busy: false, ...groupHandlers,
+  selectedRefs: batchSelection,
+  onToggleCandidate: (ref) => { action = { candidate: ref } },
+  onSelectCandidates: (refs) => { batchSelection = refs },
+  onAddSelected: () => { batchAdded = true },
+})
+const batchButtons = collectByClass(batchTree, 'dsm_miniButton')
+findByClass(batchTree, 'dsm_skillCheck').props.onChange()
+assert.deepEqual(action, { candidate: 'user-agents::off-skill' })
+batchButtons.find((node) => node.props.children === '全选结果').props.onClick(clickEvent())
+assert.deepEqual(batchSelection, ['user-agents::from-another-search', 'user-agents::off-skill'])
+assert.equal(batchAdded, false, 'selection never writes membership by itself')
+batchButtons.find((node) => node.props.children === '加入分组 (1)').props.onClick(clickEvent())
+assert.equal(batchAdded, true)
+batchButtons.find((node) => node.props.children === '清空选择').props.onClick(clickEvent())
+assert.deepEqual(batchSelection, [])
+assert.equal(collectByClass(addTree, 'dsm_miniButton').find((node) => node.props.children === '加入分组 (0)').props.disabled, true)
+const selectedMember = collectByClass(groupsTree, 'dsm_skillRow').find((node) => texts(node).includes('on-skill'))
+assert.equal(selectedMember.props['data-on'], true, 'selected member stays highlighted while previewing')
+assert.equal(findByClass(groupsTree, 'dsm_body').props['data-preview'], true, 'narrow screens expose selected preview')
+console.log('ok  batch picker retains search selections and requires explicit submission')
+
+let searchValue = 'review'
+let searchFocused = false
+const searchTree = client.SearchField({ query: searchValue, onQuery: (value) => { searchValue = value } })
+findByClass(searchTree, 'dsm_searchClear').props.onClick({ currentTarget: { parentElement: { querySelector: () => ({ focus: () => { searchFocused = true } }) } } })
+assert.equal(searchValue, '')
+assert.equal(searchFocused, true, 'clear returns focus to search')
+const escape = Object.assign(clickEvent(), { key: 'Escape' })
+findByClass(searchTree, 'dsm_search').props.onKeyDown(escape)
+assert.equal(escape.stopped, true, 'Escape clears an active query before closing the dialog')
+let submitted = false
+const editorTree = client.GroupEditor({ editor: { name: 'Review', description: '' }, onField: () => {}, onSubmit: () => { submitted = true }, onCancel: () => {}, busy: false })
+assert.equal(editorTree.type, 'form')
+editorTree.props.onSubmit({ preventDefault: () => {} })
+assert.equal(submitted, true, 'Enter submits the group editor')
+submitted = false
+client.GroupEditor({ editor: { name: '  ', description: '' }, onSubmit: () => { submitted = true }, busy: false }).props.onSubmit({ preventDefault: () => {} })
+assert.equal(submitted, false, 'blank names cannot be submitted with Enter')
+console.log('ok  search clear, staged Escape and keyboard group submission')
+
 /* --------------------------- membership chips ----------------------- */
 
 let membership = null
