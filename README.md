@@ -2,80 +2,87 @@
 
 English | [中文](README.zh.md)
 
-Local skill management for DSH Web, with a sidebar entry between New Session and the workspace browser.
+Skills & MCP management for DSH Web. A **Skills & MCP** entry in the left sidebar's panel list opens a standalone main-area tab where you browse, preview, create, install and delete local skills, manage MCP servers, and import both from other agents.
 
-## Session isolation
+A fixed action bar under the title holds every action in two labelled groups, always available whatever is selected: **Skills** — Create skill, Install skill, Import skills from agents; **MCP** — Add MCP server, Import MCP servers from agents; plus **Refresh** (reloads both). The source column has two section headers: **Skills** (click to see every skill; sources nest under it) and **MCP servers** (with server and running counts).
 
-Version 0.4.0 manages each session independently and never modifies `SKILL.md`.
+## Entry and page
 
-Open a session and then Skill Manager. The panel follows the host's selected session. The catalog offers source buckets, search, duplicate-name precedence, metadata and plain-text previews. Each session owns its own groups, membership and switches. Applying a group allows only its selected local skills in that session through the official skill-loading flow. Editing another session cannot change that selection.
+- The entry is registered in `sidebar.panellist`, next to panels such as Context Insights and Scheduled Tasks, right after Context Insights (order 25). The sidebar owns its selected state, collapsed tooltip and pin/unpin in the **More** menu.
+- Selecting it shows a page registered in the root-scoped `main` keyed slot (key `dsh-skill-manager`). It replaces the conversation area without Chat/Trajectory tabs; choose a conversation or another panel in the sidebar to go back.
+- The page has no Session binding of its own: it reads the currently selected session to resolve project skill roots, and shows/writes user skills only when there is none. Switching conversations reloads the page state.
+- Disposing or disabling the plugin releases both the entry and the page, and returns to the conversation only when this page is the selected panel.
 
-The built-in `default` group includes all currently discovered local skills. Its membership and name are fixed, but switches are editable. Opening the panel alone does not restrict skills. Applying a group or editing the active default group's switches establishes an allowlist. Clear session restrictions restores the host's discovery behavior while preserving the groups. Resuming the same session ID restores its saved configuration.
+The page keeps a compact header, source column, skill list and preview. Sources are grouped as category → directory, collapsible, with full paths on hover. Dark mode, macOS window dragging and top clearance, narrow-screen preview back navigation and metadata disclosure are supported, as are `⌘/Ctrl + K` search, `↑/↓` list movement and staged `Esc` while focus is inside the page.
 
-Selection never overrides a file's existing `disable-model-invocation` or `user-invocable` policy.
+## Create and install skills
 
-Add skills in batches, keeping selections across searches or selecting all current results. A shared status bar reports saving, success and errors. `⌘/Ctrl + K` focuses search; `Esc` clears an active search before returning from preview, leaving the picker or closing the panel. Group forms support Enter to save.
+Use **Create skill** or **Install skill** in the page header. Forms keep inputs on failure; success refreshes the catalog and opens the new skill.
 
-Wide screens show groups/sources, skills and preview side by side. Narrow screens use a detail view with a back button. File metadata expands on demand.
+- **Create:** enter a kebab-case name (up to 64 characters), description and Markdown instructions to generate valid `SKILL.md`.
+- **Local:** use an absolute or `~/` path on the DSH host to a folder containing `SKILL.md` or a standalone Markdown skill. Folder imports preserve executable permissions, references and binary resources, excluding `.git`, `node_modules`, `.DS_Store` and `__pycache__`.
+- **GitHub:** use a public repository, `tree/<ref>/<skill-directory>` or `blob/<ref>/<skill-directory>/SKILL.md` URL. A sole nested skill is located automatically; multiple skills require a directory. Override the branch, tag or commit as needed. Downloads are pinned to one commit, require no Git executable and run no install scripts.
+- **Destination:** project skills go to `<project-root>/.dsh/skills/<name>/SKILL.md`; user skills to `$DSH_HOME/skills/<name>/SKILL.md`, default `~/.dsh/skills/`. Project writes require a session workspace.
+- No existing name, file or directory is overwritten. Markdown must be UTF-8 with a name, description and nonempty instructions. Limits: 256 files, 16 MB total, 4 MB per resource and 1 MB for `SKILL.md`. Symlinks, submodules and special files are rejected.
+- Failed writes remove their new directory. `SKILL.md` is published only after resources are complete, then the host is notified to refresh discovery.
 
-## Implementation
+## Delete DSH-only skills
 
-The browser reads the current ID from `sessions.list`. Group requests carry that ID; the host resolves cwd from the live Agent or `sessionQuery`, ignoring a browser-supplied cwd.
+Open a DSH skill, select **Delete skill**, and confirm its name and full path. Project and user directories are supported; user skills can be deleted without a conversation. Bundle deletion permanently removes the directory and its resources; flat skills remove only their Markdown file. For symlink entries, only the link is removed.
 
-Each session is stored at `$DSH_HOME/skill-manager/sessions/<SHA-256 of session ID>.json`, defaulting to `~/.dsh/skill-manager/sessions/`. Writes use a sibling temporary file and atomic rename. Initialization and mutations are serialized per session within one host process. Selected entries include host-resolved names and real file paths so a different same-name file or retargeted symlink is not implicitly authorized.
+Shared and custom sources have no delete action. The API also rejects those sources, root aliases into them and stale file confirmations. Instructions already loaded into conversations remain there.
 
-A Cordis `internal/get` waterfall wraps context-property reads of the `skills` service. Its `list`, `snapshot` and `get` methods filter using `options.scope.id`. The official `dsh-tool-skill` catalog, model tool and `/skill` invocation all use these entries. Shared registry state, caches and definitions stay unchanged. Policy is checked again after asynchronous loading; corrupt or unreadable session configuration fails the read rather than exposing the full catalog.
+## Discover other agents' skills
 
-This uses an existing low-level extension event without changing DSH. It is not a universal host permission service: third-party consumers that obtain the raw service through `ctx.get('skills')`, calls without an Agent scope, and the built-in cold-session suggestion query bypass the wrapper. Built-in completion may therefore suggest excluded names, although actual official `/skill` loading is restricted. Run the real-host integration check after upgrading DSH.
+**Import skills from agents** opens the skill import page: agents on the left, the agent's skills grouped by location on the right; tick and import in one batch, and the page stays open and refreshes afterwards. It reads (never writes) the skill folders of Claude Code (`~/.claude/skills` and each installed plugin's `skills/`), Codex (`~/.codex/skills`), Cursor (`~/.cursor/skills` and its built-in `skills-cursor`), Gemini CLI, OpenCode, Windsurf and GitHub Copilot; with a session it also reads the project's `.claude/skills`, `.codex/skills`, `.cursor/skills`, `.gemini/skills` and `.github/skills`. Folders that point at a DSH root (such as `~/.agents/skills`) are not scanned twice, and hidden folders are skipped.
 
-## Boundaries
+- The page is grouped by agent: found agents on the left (each once, with item and importable counts; agents not found are listed at the bottom), the selected agent's items on the right in sections per location (user folder, each plugin, built-in, this project). A skill shared by several agents appears under each with an “Also in …” note and one shared selection; “Select all” applies to the current agent only.
+- Identical skills found in several places are merged into one item; same-name skills with different content are listed separately as “N versions”, and only one of them can be picked.
+- Status: importable, “In DSH” (same content or same directory), “DSH has a different skill with this name”, or not loadable. Only importable skills are shown by default; search covers names, descriptions and sources.
+- Choose the destination (current project, which needs a session, or user-wide) and the method: **Copy** reuses local installation to create an independent copy with scripts and resources, copying symlink-installed skills from their real directory; **Link** creates a symlink to the real source directory in a DSH skill folder, which follows source updates and breaks if the source is removed. Name conflicts, unloadable skills and bundles with internal symlinks fail per item without affecting the rest. Imports refresh the catalog and host discovery; other agents' files are never modified.
 
-- Restrictions govern subsequent official skill discovery/loading, not instructions already retained in conversation history.
-- This is not a filesystem sandbox. File and shell tools can still read local files.
-- Applying a group captures currently resolvable files. Newly installed skills require reapplying a group. Missing members are retained, without granting a different source sharing their name.
-- Runtime and remote skills without local files are outside this catalog and excluded while a session allowlist is enabled. Clearing restrictions restores host behavior.
-- New sessions, forks and child Agents have separate IDs and do not automatically inherit a parent's allowlist.
-- There is no cross-process write lock for the same session. One host should own a session.
-- The panel refreshes on opening, Refresh and group actions; it does not subscribe to file changes.
+## MCP servers
 
-## Upgrading from 0.3.x
+Skills and MCP share one page: the source column lists skill sources and, below them, an **MCP servers** entry with server and running counts. Selecting it lists every `@deepseek-ai/dsh-mcp-client` entry in the current composition; the detail shows its state (running / starting / failed with the startup error / disabled), connection settings and the tools it registered (`mcp__<name>__<tool>`).
 
-The old `$DSH_HOME/skill-manager/groups.json` is read only as a template when initializing a session. Its old active group is not automatically applied. Each session then owns a separate copy, and the old file is not rewritten.
+- **Add / edit:** enter a server name (1–32 letters, digits, `_` or `-`, unique), then either a local command (stdio: command, one argument per line, `KEY=VALUE` environment, working directory) or a remote service (Streamable HTTP: URL, `Name: Value` headers), plus an optional per-call timeout. Values starting with `!!js ` are saved as expressions, e.g. `GITHUB_TOKEN=!!js process.env.GITHUB_TOKEN`, so tokens stay out of the file; edits keep expressions as written rather than resolving them. Fields the form does not cover (such as `reconnect` or `maxInstructionBytes`) survive edits; switching transport drops the other transport's fields.
+- **Import MCP servers from agents:** a separate MCP import page with the same layout reads (never writes) the configs of Claude Code (user and current-project-private entries in `~/.claude.json`, the project `.mcp.json`), Claude Desktop, Cursor (user and project `.cursor/mcp.json`), Codex (`~/.codex/config.toml`), Gemini CLI, VS Code (user and project `.vscode/mcp.json`) and Windsurf. A server listed by several agents (same command and arguments, or same URL) appears once with all its sources; servers already in DSH are marked imported and SSE servers unsupported. Listings carry names, commands/URLs and only the **names** of environment variables and headers; values never reach the browser. Tick servers, optionally rename them, and import in one batch: the host re-reads the source files; `${VAR}` / `${VAR:-default}` references and Codex `env_vars`, `bearer_token_env_var` and `env_http_headers` become `!!js process.env.…` expressions, while other values are copied verbatim (flagged “Literal values”). Servers disabled at the source stay disabled. Source files are never modified.
+- **Enable / disable / delete:** disabling writes `disabled: true`; deletion asks for confirmation, removes the entry and closes the connection.
+- **How it writes:** new entries are written as `- insert:` blocks in the active profile's `cordis.patch.yml` (id `mcp-<name>`; a top-level `- id:` row only overrides an existing entry and the Loader ignores unknown ids), and only blocks this plugin wrote are changed; other rows and comments stay, and the file keeps mode 600. The saved profile is then applied through HMR's `reconcileProfile`, the same path Plugin Manager uses; a failed apply, or one after which the Loader does not list the new entry, restores the previous file and reports an error. MCP rows that 0.7.x wrote as top-level rows never loaded; the list shows a banner with one-click **Repair and load** (rewritten as `insert:` blocks, same-name duplicates removed). Without HMR the change is saved and applies after a restart, and the page says so.
+- Entries provided by bundles or other layers are read-only here; use Plugins to enable or disable them. Comments inside an edited entry's block are not kept.
 
-Disabled flags already written by earlier versions remain untouched: the plugin cannot distinguish them from intentional changes made by users or other tools. Review and restore old flags manually where appropriate.
+## Upgrading from 0.5
 
-The former `POST /api/skill-manager/toggle` endpoint returns 410, preventing older clients from changing shared files. Uninstalling the plugin retains stored configuration, but restrictions are not enforced while the plugin is absent.
+0.6 removes skill groups: the **Skill groups** tab, the composer group selector and per-session filtering of skill loading are gone, so every session is back to DSH's default skill discovery. The old `$DSH_HOME/skill-manager/groups.json` and `sessions/` directory are neither read nor deleted; remove them by hand once you no longer need them. Each file's own `disable-model-invocation` / `user-invocable` settings are unaffected.
 
 ## API
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/skill-manager/list` | GET | Local catalog; `sessionId` selects the host-resolved session cwd |
-| `/api/skill-manager/detail` | GET | Preview identified by `source` and `name`; supports `sessionId` |
-| `/api/skill-manager/groups` | GET | Session groups; requires `sessionId` |
-| `/api/skill-manager/groups/mutate` | POST | Requires `sessionId`; supports `create`, `update`, `delete`, `add-members`, `remove-members`, `toggle`, `activate`, `reapply`, `reset` |
-| `/api/skill-manager/toggle` | POST | Retired; returns 410 |
+| `/api/skill-manager/list` | GET | Catalog; optional `sessionId` supplies a host-resolved workspace |
+| `/api/skill-manager/detail` | GET | Preview by `source/name`; optional `sessionId` |
+| `/api/skill-manager/create` | POST | `scope/name/description/instructions`; project scope requires `sessionId` |
+| `/api/skill-manager/install` | POST | `scope/kind/source`, optional GitHub `directory/ref`; project scope requires `sessionId` |
+| `/api/skill-manager/delete` | POST | Delete one skill in a DSH-only root, identified by the exact file identity the catalog reported |
+| `/api/skill-manager/discover` | GET | Scan other agents' skills and compare them with the DSH catalog; optional `sessionId` adds project folders |
+| `/api/skill-manager/import` | POST | `keys`, `scope`, `mode` (`copy` / `link`); project scope requires `sessionId`; per-item results |
+| `/api/skill-manager/mcp/list` | GET | MCP entries with live state, startup errors and tools |
+| `/api/skill-manager/mcp/mutate` | POST | `action`: `create` / `update` (with `config`), `enable` / `disable` / `delete` (with `id`), `import` (with `items: [{ key, serverName? }]`, optional `sessionId`) |
+| `/api/skill-manager/mcp/discover` | GET | Scan other agents' MCP configs (names and keys only); optional `sessionId` adds project-scoped files |
 | `/api/skill-manager/health` | GET | Health and route map |
 
-Routes require both loopback socket and Host, and enforce HTTP methods. Group bodies and plain-text previews are capped at 256 KB. Discovery is one level deep, supporting `<root>/<name>/SKILL.md` and `<root>/<name>.md`.
+Routes enforce a loopback socket, loopback Host and the HTTP method; writes require same-origin JSON. Skill write bodies are capped at 2 MB. The written workspace is resolved by the host, never taken from a browser-supplied cwd. Create/install answer 201, name conflicts 409; errors are `{ ok: false, error }`.
 
 ## Installation and verification
 
-From this repository:
-
 ```sh
 dsh plugin --profile web add link:$(pwd)
-```
-
-Restart `dsh web`, open a session and select Skill Manager. Existing linked installations also need a restart to load the new filter and browser code.
-
-```sh
 npm run check
 npm test
-# Additional integration with a built local DSH checkout:
-DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness node scripts/test-sessions.mjs
+# Optional: real React/jsdom checks of the page forms and deletion flow
+DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness npm run test:client-host
 ```
 
-Tests cover the catalog, independent sessions, persistence, concurrent edits, exact file identity, loading races, HTTP and client smoke behavior. The optional integration runs real Cordis, SkillRegistry and official tool-skill modules for model catalogs, direct model loading and `/skill` loading, without model requests. Client smoke tests use React/DOM doubles, not a live DSH browser.
+Changes to `lib/client.js` load on a page refresh; host routes (`lib/index.js` and friends) need a `dsh web` restart.
 
-No build step or additional runtime dependencies. `lib/index.js` owns discovery and HTTP, `lib/groups.js` the group model, `lib/sessions.js` persistence and filtering, and `lib/client.js` the host-React UI.
+Zero build and no new runtime dependencies. `catalog.js` discovers skills, `mcp.js` reads and writes MCP entries, `mcp-discover.js` finds other agents' MCP servers, `skill-import.js` imports them, `skill-discover.js` finds other agents' skills, `index.js` serves the routes, and `client.js` uses the host's React to register the sidebar entry and the main-area page.

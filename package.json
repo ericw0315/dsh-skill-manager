@@ -1,7 +1,7 @@
 {
   "name": "dsh-skill-manager",
-  "version": "0.4.0",
-  "description": "Session-isolated local skill groups for DSH web, without modifying shared skill files.",
+  "version": "0.7.0",
+  "description": "Skill and MCP management page for DSH web: a left-sidebar entry opening a standalone tab to browse, create, install and delete local skills and to add, edit, enable and remove MCP servers.",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -10,8 +10,7 @@
     "skill",
     "skills",
     "skill-manager",
-    "skill-groups",
-    "skill-toggle"
+    "mcp"
   ],
   "license": "MIT",
   "type": "module",
@@ -40,13 +39,16 @@
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-api-session-controller"
       ]
     }
   },
   "scripts": {
-    "check": "node --check lib/index.js && node --check lib/groups.js && node --check lib/sessions.js && node --check lib/client.js && node --check scripts/test-server.mjs && node --check scripts/smoke-client.mjs && node --check scripts/test-sessions.mjs",
-    "test": "node scripts/test-server.mjs && node scripts/test-sessions.mjs && node scripts/smoke-client.mjs",
+    "check": "node --check lib/index.js && node --check lib/catalog.js && node --check lib/skill-import.js && node --check lib/mcp.js && node --check lib/mcp-discover.js && node --check lib/skill-discover.js && node --check lib/client.js && node --check scripts/test-server.mjs && node --check scripts/smoke-client.mjs && node --check scripts/test-authoring.mjs && node --check scripts/test-mcp.mjs && node --check scripts/test-skill-discover.mjs && node --check scripts/test-client-host.mjs",
+    "test": "node scripts/test-server.mjs && node scripts/test-authoring.mjs && node scripts/test-skill-discover.mjs && node scripts/test-mcp.mjs && node scripts/smoke-client.mjs",
+    "test:client-host": "node scripts/test-client-host.mjs",
     "prepublishOnly": "npm run check && npm test"
   }
 }

@@ -2,84 +2,87 @@
 
 [English](README.md) | 中文
 
-DSH Web 的本地技能管理插件。在侧边栏「新会话」与工作区浏览区之间提供「技能管理」入口，按当前会话浏览、选择技能。
+DSH Web 的技能与 MCP 管理插件。左侧栏面板列表中的「技能与 MCP」入口会打开一个独立的主区域标签页，用于浏览、预览、创建、安装和删除本机技能，管理 MCP 服务，并从其他 Agent 导入两者。
 
-## 会话隔离
+标题下方是固定的操作栏，按类型分两组，始终可用、不随左侧选择变化：**技能**「创建技能 / 安装技能 / 从其他 Agent 导入技能」，**MCP**「添加 MCP 服务 / 从其他 Agent 导入 MCP 服务」，右侧为「刷新」（同时重新读取技能和 MCP）。左侧来源栏有两个分区标题：「技能」（点击查看全部技能，下面是各技能来源）和「MCP 服务」（显示服务数与运行数）。
 
-从 0.4.0 开始，所有分组操作只作用于当前会话，不再修改 `SKILL.md`。
+## 入口与页面
 
-- 打开一个会话，再打开「技能管理」。切换会话时，面板跟随切换并重新加载配置。
-- 「全部技能」展示项目、用户及自定义目录下的本地技能，支持搜索、来源与同名覆盖提示、元数据及原文预览。
-- 「本会话技能分组」支持创建、编辑、删除、增删成员及独立开关。每个会话拥有自己的整套分组，之后的编辑不会同步到其他会话。
-- 点击「应用到本会话」后，仅该分组内开启的本地技能可通过官方技能加载链路使用。其他分组、其他会话及其他本机 Agent 不受影响。
-- 内置 `default` 分组包含当前扫描到的所有本地技能，不能改名、删除或增删成员，可调整开关。
-- 首次打开面板不会限制技能。应用分组或调整当前默认分组的启停配置后，才建立会话白名单。
-- 「解除本会话限制」恢复 DSH 原有的技能发现与加载行为，保留该会话的分组。
-- 添加技能支持跨搜索勾选、全选当前结果及批量加入，底部统一显示保存状态或错误。
-- `⌘/Ctrl + K` 聚焦搜索，搜索框内 `Esc` 先清空关键词；之后 `Esc` 依次返回详情、退出添加或关闭面板。分组编辑支持回车保存。
-- 宽屏并排显示来源/分组、技能列表和详情；窄屏使用详情页与返回按钮，文件路径等信息可按需展开。
-- 同一个会话 ID 重新打开或在 DSH 重启后恢复时，继续使用保存的配置。
+- 入口注册在 `sidebar.panellist`，与「上下文洞察」「定时任务」等面板并列，位于上下文洞察之后（order 25）。选中态、折叠提示和「更多」菜单中的固定/收起由侧边栏统一管理。
+- 点击入口后，页面注册在根作用域 `main` keyed slot（key `dsh-skill-manager`），替换对话区域，不显示 Chat/Trajectory 标签。点击侧边栏中的会话或其他面板即可返回。
+- 页面没有会话绑定：它读取当前选中的会话来解析项目技能目录；没有会话时只展示和写入用户技能。切换会话会重新加载页面状态。
+- 插件卸载或禁用时同时释放入口和页面；只有当前选中的正是本页面时才会切回对话。
 
-选择技能不会覆盖文件自身的 `disable-model-invocation` / `user-invocable` 限制。模型不可调用的技能不会因为勾选而变成模型可调用。
+页面保留紧凑顶栏、来源栏、技能列表和详情。来源栏按「类别 → 目录」显示，可折叠；悬停目录可查看完整路径。支持深色模式、macOS 窗口拖拽与顶部留白、窄屏详情返回、元数据展开，以及焦点在页面内时的 `⌘/Ctrl + K` 搜索、列表内 `↑/↓` 移动、`Esc` 返回。
 
-## 实现原理
+## 创建与安装技能
 
-浏览器从 DSH 的 `sessions.list` 获取当前会话 ID，所有分组请求携带该 ID。宿主通过活动 Agent 或 `sessionQuery` 获取该会话的工作区，忽略浏览器提交的 cwd。
+页面顶栏提供「创建技能」和「安装技能」。页内表单失败时保留输入，完成后刷新目录并打开新技能详情。
 
-后端将会话分组及白名单写入 `$DSH_HOME/skill-manager/sessions/<会话 ID 的 SHA-256>.json`（默认 `~/.dsh/skill-manager/sessions/`）。写入使用同目录临时文件加原子替换；同一宿主进程内，同一会话的初始化和修改串行执行。白名单保存由宿主解析的技能名和真实文件路径，避免同名技能或符号链接改指后被错误授权。
+- **创建**：填写 kebab-case 名称（最多 64 字符）、用途描述和 Markdown 指令，生成合法的 `SKILL.md`。
+- **本地安装**：填写运行 DSH 的机器上的绝对路径或 `~/` 路径，支持包含 `SKILL.md` 的目录或单个 Markdown 技能文件。目录安装保留脚本权限、参考资料和二进制资源，忽略 `.git`、`node_modules`、`.DS_Store`、`__pycache__`。
+- **GitHub 安装**：支持公开仓库、`tree/<版本>/<技能目录>` 和 `blob/<版本>/<技能目录>/SKILL.md` 链接。仓库只有一个技能时可自动定位；有多个技能时指定目录。可覆盖分支、标签或提交。资源固定到同一提交下载，不需要 Git，不执行安装脚本。
+- **保存位置**：项目技能写入 `<项目根>/.dsh/skills/<name>/SKILL.md`，用户技能写入 `$DSH_HOME/skills/<name>/SKILL.md`（默认 `~/.dsh/skills/`）。项目保存需要有工作区的会话。
+- 不覆盖已有同名技能、目录或文件。正文必须是 UTF-8，包含名称、用途和非空指令；最多 256 个文件、总计 16 MB、单个资源 4 MB、`SKILL.md` 1 MB。不导入符号链接、子模块或特殊文件。
+- 安装失败清理本次创建的目录；资源完整写入后才公开 `SKILL.md`，并通知宿主刷新发现。
 
-插件通过 Cordis 的 `internal/get` waterfall 对经上下文属性读取的 `skills` 服务提供只读包装，在 `list`、`snapshot`、`get` 中读取 `options.scope.id` 对应的白名单。官方 `dsh-tool-skill` 的目录、模型工具调用及手动 `/skill` 调用都经过这些入口。底层注册表、缓存及技能定义不会被修改；加载完成后再检查一次最新配置，以阻止加载期间新保存的限制被绕过。损坏或不可读的会话策略会导致读取失败，不会回退到全量技能。
+## 删除 DSH 独立技能
 
-这使用了宿主现有的底层扩展事件，没有修改 DSH 源码。它不是宿主原生的通用权限服务：自行通过 `ctx.get('skills')` 获取原始服务的第三方 Consumer、不携带 Agent scope 的调用，以及内置的冷会话技能候选查询不受这个包装限制。内置补全可能仍展示未选中的名称，但官方 `/skill` 实际加载会受到限制。升级 DSH 后，应运行下文的真实宿主集成验证。
+打开 DSH 技能详情，点击「删除技能」，核对名称和完整路径后确认。项目目录和用户目录均支持删除；没有会话时可删除用户技能。目录型技能会连同其中的文件永久删除，单文件技能只删除对应 Markdown 文件；符号链接只移除链接本身。
 
-## 配置与技能的边界
+公共和自定义来源不提供删除入口，接口也会拒绝删除这些来源、指向它们的根目录别名，以及已变化的文件。已加载到对话中的指令不会被删除。
 
-- 隔离的是官方技能目录和后续加载，不会清除已进入会话历史的指令。
-- 这不是文件访问沙箱。拥有读文件或 shell 工具的 Agent 仍可自行读取技能文件。
-- 应用分组时记录当前可解析的本地文件。新安装的技能不会自动进入已生效白名单；可重新应用分组纳入新文件。成员文件消失时保留分组引用，不会改为授权同名的其他来源。
-- 无本地文件的运行时或远程技能不在本插件目录内；启用会话白名单后会被过滤，解除限制后恢复宿主行为。
-- 新会话、fork 会话和子 Agent 使用各自的 ID，不自动继承父会话白名单。
-- 同一会话跨多个 DSH 宿主进程同时修改配置不提供跨进程锁；应由一个宿主拥有该会话。
-- 面板通过打开、刷新和分组操作更新目录，不订阅文件变化。
+## 发现其他 Agent 的技能
 
-## 从 0.3.x 升级
+「从其他 Agent 导入技能」打开技能导入页：左侧按 Agent 列出，右侧按位置分节，勾选后批量导入，导入后页面保持打开并刷新状态。技能部分只读扫描 Claude Code（`~/.claude/skills` 及已安装插件的 `skills/`）、Codex（`~/.codex/skills`）、Cursor（`~/.cursor/skills`、内置的 `skills-cursor`）、Gemini CLI、OpenCode、Windsurf、GitHub Copilot 的技能目录；有会话时还扫描当前项目的 `.claude/skills`、`.codex/skills`、`.cursor/skills`、`.gemini/skills`、`.github/skills`。指向 DSH 已有目录（如 `~/.agents/skills`）的目录不会重复扫描，隐藏目录跳过。
 
-旧 `$DSH_HOME/skill-manager/groups.json` 仅作为首次创建会话配置时的分组模板读取。旧的全局生效分组不会自动应用；该文件不会再被插件改写。
+- 页面按 Agent 分组：左侧是找到的 Agent（每个只出现一次，显示条目数和可导入数，未找到的列在底部），右侧是所选 Agent 的条目，再按位置分节（用户目录、各插件、内置、当前项目）。同一技能出现在多个 Agent 时会在每个 Agent 下显示，并注明「也在 …」，勾选状态共享；「全选」只作用于当前 Agent。
+- 内容相同的技能出现在多处时合并为一个条目；同名但内容不同的版本分别显示并标记「N 个版本」，一次只能选其中一个。
+- 状态：可导入、「DSH 已有」（内容相同或指向同一目录）、「DSH 已有同名技能（内容不同）」、无法加载。默认只显示可导入的，可搜索名称、描述和来源。
+- 导入时选择保存位置（当前项目需要会话 / 用户全局）和方式：**复制**沿用本地安装流程，生成含脚本与资源的独立副本，符号链接形式安装的技能从其真实目录复制；**链接**在 DSH 技能目录中创建指向真实来源目录的符号链接，跟随来源更新，来源删除后失效。同名冲突、无法加载或包含内部符号链接的技能逐项报告失败，不影响其他项。导入后刷新目录并通知宿主重新发现；其他 Agent 的文件不会被修改。
 
-旧版本已经写入技能文件的停用标记会保留，因为无法区分它们与用户或其他工具写入的标记。新版不会自动恢复这些文件；应根据实际需要检查并手动恢复旧标记。
+## MCP 服务
 
-原 `POST /api/skill-manager/toggle` 返回 410，防止旧客户端继续执行共享文件开关。删除插件不会删除会话配置，但插件未加载期间这些配置不执行限制。
+技能和 MCP 在同一个页面：左侧来源栏先列技能来源，下方「MCP 服务」入口显示服务数和运行数；选中后中间列出当前组合中所有 `@deepseek-ai/dsh-mcp-client` 条目，右侧显示状态（运行中 / 启动中 / 启动失败及原因 / 已停用）、连接配置和该服务注册的工具（`mcp__<名称>__<工具>`）。
+
+- **添加 / 编辑**：填写服务名称（1–32 个字母、数字、`_`、`-`，不可重名），选择本地命令（stdio：命令、每行一个参数、`KEY=VALUE` 环境变量、工作目录）或远程服务（Streamable HTTP：地址、`Name: Value` 请求头），可选单次调用超时。以 `!!js ` 开头的值保存为表达式，例如 `GITHUB_TOKEN=!!js process.env.GITHUB_TOKEN`，令牌不必写入文件；编辑时表达式原样保留，不会被解析成明文。表单未覆盖的字段（如 `reconnect`、`maxInstructionBytes`）在编辑时保留；切换连接方式会移除另一方式的字段。
+- **从其他 Agent 导入 MCP 服务**：独立的 MCP 导入页，布局与技能导入相同，只读扫描 Claude Code（`~/.claude.json` 的用户级与当前项目私有配置、当前项目 `.mcp.json`）、Claude Desktop、Cursor（用户级与项目 `.cursor/mcp.json`）、Codex（`~/.codex/config.toml`）、Gemini CLI、VS Code（用户级与项目 `.vscode/mcp.json`）和 Windsurf 的配置。同一服务（相同命令和参数，或相同地址）出现在多处时合并显示并列出来源；已在 DSH 中的服务标记为已导入，SSE 传输标记为不支持。列表只返回名称、命令/地址和环境变量、请求头的**名字**，值不会发送到浏览器。勾选并可修改导入名称后批量导入：导入时在本机重新读取源文件；`${VAR}` / `${VAR:-默认值}` 引用、Codex 的 `env_vars`、`bearer_token_env_var`、`env_http_headers` 转换为 `!!js process.env.…` 表达式，其余值按原文复制（列表中标记「含明文值」）。源中已停用的服务导入后保持停用。源文件不会被修改。
+- **启停 / 删除**：停用写入 `disabled: true`；删除需二次确认，移除该条配置并断开连接。
+- **写入方式**：新条目以 `- insert:` 块写入当前 Profile 的 `cordis.patch.yml`（id 为 `mcp-<名称>`；顶层 `- id:` 行只能覆盖已存在的条目，Loader 会忽略未知 id），只修改本插件写入的块，其他行和注释保持不变，文件权限保持 600；然后通过 HMR 的 `reconcileProfile` 立即应用（与插件管理相同的路径）。应用失败、或应用后 Loader 中没有出现新条目，都会恢复原文件并报错。0.7.x 曾以顶层行写入、从未生效的 MCP 配置会在列表顶部提示，可一键「修复并加载」（转换为 `insert:` 块，同名重复的移除）。未启用 HMR 时只保存，重启 DSH 后生效，页面会提示。
+- 由插件包或其他配置层提供的 MCP 条目只读，可在插件管理中启停。被编辑条目块内的注释不会保留。
+
+## 从 0.5 升级
+
+0.6 移除了技能分组能力：不再有「技能分组」标签页和对话输入框旁的分组选择器，也不再按会话过滤技能加载——所有会话恢复为 DSH 默认的技能发现。原有的 `$DSH_HOME/skill-manager/groups.json` 和 `sessions/` 目录不会被读取或删除，确认不再需要后可手动删除。文件自身的 `disable-model-invocation` / `user-invocable` 设置不受影响。
 
 ## 接口
 
 | 路由 | 方法 | 用途 |
 | --- | --- | --- |
-| `/api/skill-manager/list` | GET | 本地技能目录；传 `sessionId` 时由宿主解析会话工作区 |
-| `/api/skill-manager/detail` | GET | `source`、`name` 指定的正文预览；支持 `sessionId` |
-| `/api/skill-manager/groups` | GET | 必须携带 `sessionId`，读取本会话分组 |
-| `/api/skill-manager/groups/mutate` | POST | 必须携带 `sessionId`，支持 `create`、`update`、`delete`、`add-members`、`remove-members`、`toggle`、`activate`、`reapply`、`reset` |
-| `/api/skill-manager/toggle` | POST | 已废弃，返回 410 |
-| `/api/skill-manager/health` | GET | 路由与存活检查 |
+| `/api/skill-manager/list` | GET | 技能目录；可选 `sessionId` 提供宿主解析的项目上下文 |
+| `/api/skill-manager/detail` | GET | 按 `source`、`name` 预览正文；可选 `sessionId` |
+| `/api/skill-manager/create` | POST | `scope`、`name`、`description`、`instructions`；项目范围必须有 `sessionId` |
+| `/api/skill-manager/install` | POST | `scope`、`kind`、`source`，GitHub 可选 `directory/ref`；项目范围必须有 `sessionId` |
+| `/api/skill-manager/delete` | POST | 删除 DSH 独立目录中的一个技能，需提交列表中观察到的完整文件身份 |
+| `/api/skill-manager/discover` | GET | 扫描其他 Agent 的技能并与 DSH 目录比对；可选 `sessionId` 以包含项目目录 |
+| `/api/skill-manager/import` | POST | `keys`、`scope`、`mode`（`copy` / `link`）；项目范围必须有 `sessionId`，逐项返回结果 |
+| `/api/skill-manager/mcp/list` | GET | MCP 条目、运行状态、启动错误和工具列表 |
+| `/api/skill-manager/mcp/mutate` | POST | `action`：`create` / `update`（附 `config`）、`enable` / `disable` / `delete`（附 `id`）、`import`（附 `items: [{ key, serverName? }]`，可选 `sessionId`） |
+| `/api/skill-manager/mcp/discover` | GET | 扫描其他 Agent 的 MCP 配置（只返回名称和键名）；可选 `sessionId` 以包含项目级配置 |
+| `/api/skill-manager/health` | GET | 健康检查和路由表 |
 
-所有接口要求回环 socket 和回环 Host，并限定 HTTP 方法；分组请求体最大 256 KB。预览最大 256 KB，以纯文本呈现。技能扫描只深入一层，支持 `<root>/<name>/SKILL.md` 和 `<root>/<name>.md`。
+路由限制回环 socket、回环 Host 和 HTTP 方法，写入要求同来源 JSON。技能写入请求体最大 2 MB。写入的工作区由宿主解析，不信任浏览器提供的 cwd。创建或安装成功返回 201，同名冲突返回 409；错误使用 `{ ok: false, error }`。
 
 ## 安装与验证
 
-在本仓库目录运行：
-
 ```sh
 dsh plugin --profile web add link:$(pwd)
-```
-
-重启 `dsh web`，打开一个会话，再点击「技能管理」。已有链接安装更新后也需要重启，以加载新的服务过滤器和浏览器代码。
-
-```sh
 npm run check
 npm test
-# 额外验证实际构建的 Cordis、SkillRegistry 和官方 tool-skill：
-DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness node scripts/test-sessions.mjs
+# 可选：使用真实 React/jsdom 验证页面表单与删除流程
+DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness npm run test:client-host
 ```
 
-常规测试覆盖目录、分组、两个会话隔离、重启恢复、并发编辑、文件身份、加载竞态、HTTP 和前端 smoke。可选集成验证调用真实宿主模块，覆盖模型目录、模型加载和 `/skill` 加载；不发起模型请求。浏览器 smoke 使用 DOM/React 桩，不替代真实 DSH 页面验收。
+修改 `lib/client.js` 后刷新页面即可加载；修改宿主路由（`lib/index.js`、`lib/mcp.js` 等）需重启 `dsh web`。
 
-零构建、无额外运行时依赖：`lib/index.js` 负责目录与路由，`lib/groups.js` 负责分组模型，`lib/sessions.js` 负责会话存储及过滤，`lib/client.js` 使用宿主 React 提供界面。
+零构建、无新增运行时依赖。`catalog.js` 负责发现，`mcp.js` 负责 MCP 配置读写，`mcp-discover.js` 负责发现其他 Agent 的 MCP，`skill-import.js` 负责导入，`skill-discover.js` 负责发现其他 Agent 的技能，`index.js` 提供路由，`client.js` 使用宿主 React 注册侧边栏入口和主区域页面。

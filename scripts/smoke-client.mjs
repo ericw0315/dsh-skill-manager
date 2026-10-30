@@ -122,63 +122,32 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
 assert.match(source, /\/api\/skill-manager\/list/, 'must call the host list route')
 assert.match(source, /\/api\/skill-manager\/detail/, 'must call the host detail route')
-assert.match(source, /\/api\/skill-manager\/groups\/mutate/, 'must call the host group routes')
-assert.match(source, /regionArea/, 'must anchor on the workspace browser region')
+assert.doesNotMatch(source, /\/api\/skill-manager\/(groups|binding|toggle)/, 'group and binding routes are gone')
+assert.doesNotMatch(source, /regionArea|sidebarCol|MutationObserver/, 'the sidebar entry is a slot registration, not DOM surgery')
 
 new Function(source)()
 const entry = globalThis.__captured
 assert.equal(entry.id, 'dsh-skill-manager')
 
-let renderedPanel = null
 const client = entry.factory((specifier) => {
   if (specifier === 'react') return react
-  if (specifier === 'react-dom/client') return { createRoot: () => ({ render: tree => { renderedPanel = tree }, unmount: () => { renderedPanel = null } }) }
   throw new Error('unexpected require: ' + specifier)
 })
 
 for (const name of [
-  'apply', 'inject', 'buildBuckets', 'visibleSkills', 'skillBadges', 'sidebarInsertionAnchor',
-  'CatalogView', 'GroupsView', 'SkillSwitch', 'MembershipChips', 'SkillManagerPanel',
-  'memberRows', 'candidateRows', 'groupsContaining', 'activationImpact', 'refOf',
+  'apply', 'inject', 'buildBuckets', 'visibleSkills', 'skillBadges',
+  'CatalogView', 'SkillManagerPage', 'SkillManagerIcon', 'createSkillManagerRoute', 'currentSessionId',
 ]) {
   assert.equal(typeof client[name], name === 'inject' ? 'object' : 'function', 'missing export: ' + name)
 }
+for (const removed of ['GroupsView', 'SkillSwitch', 'MembershipChips', 'SkillGroupSelect', 'SkillGroupPicker', 'mountPanel', 'sidebarInsertionAnchor']) {
+  assert.equal(client[removed], undefined, 'group/overlay export must be gone: ' + removed)
+}
 assert.deepEqual(client.inject, ['slots', 'locale', 'sessions'])
+assert.equal(client.PANEL_ID, 'dsh-skill-manager')
 assert.deepEqual(Object.keys(client.zh).sort(), Object.keys(client.en).sort(), 'dictionaries must share one key set')
+assert.equal(Object.keys(client.zh).some((key) => /^(group|picker|membership|selection)\./.test(key)), false, 'no group copy remains')
 console.log('ok  module loads through the stub loader with matching dictionaries')
-
-/* ------------------------ sidebar placement ------------------------- */
-
-/**
- * Sidebar shell double in the shell's real child order.
- * @param {string[]} classNames - child class names.
- * @returns {object} the root double.
- */
-function shell(classNames) {
-  return { children: classNames.map((className) => ({ className, children: [] })) }
-}
-
-const current = shell(['hash_logoRow', 'hash_newSession', 'hash_regionArea', 'hash_footArea'])
-assert.equal(client.sidebarInsertionAnchor(current), current.children[2], 'row goes right before the workspace region')
-
-const withoutRegion = shell(['hash_logoRow', 'hash_newSession', 'hash_footArea'])
-assert.equal(client.sidebarInsertionAnchor(withoutRegion), withoutRegion.children[2], 'falls back to the foot')
-
-const wrapped = {
-  children: [
-    { className: 'hash_logoRow', children: [] },
-    { className: 'tooltipWrap', children: [{ className: 'hash_newSession', children: [] }] },
-    { className: 'hash_regionArea', children: [] },
-  ],
-}
-assert.equal(client.sidebarInsertionAnchor(wrapped), wrapped.children[2], 'a wrapped New Session button still resolves')
-
-const onlyNewSession = shell(['hash_logoRow', 'hash_newSession'])
-assert.equal(client.sidebarInsertionAnchor(onlyNewSession), null, 'nothing after New Session means append')
-
-const alreadyPlaced = shell(['hash_logoRow', 'hash_newSession', 'dsm_entry', 'hash_regionArea'])
-assert.equal(client.sidebarInsertionAnchor(alreadyPlaced), alreadyPlaced.children[3], 'our own row is never an anchor')
-console.log('ok  sidebar row lands between New Session and the workspace browser')
 
 /* ---------------------------- catalog view -------------------------- */
 
@@ -320,7 +289,7 @@ const view = client.CatalogView({
   copied: false,
 })
 const viewText = texts(view).join('\n')
-for (const expected of ['本机公共技能 (3)', 'DSH 独立技能 (1)', '用户 · ~/.agents/skills', 'public-skill', 'shared with other agents', '被 user-dsh 覆盖', '无法加载', '在左侧选择一个技能查看内容']) {
+for (const expected of ['本机公共技能 (3)', 'DSH 独立技能 (1)', '用户 · ~/.agents/skills', 'public-skill', 'shared with other agents', '被 user-dsh 覆盖', '无法加载', '选择一个技能查看内容']) {
   assert.ok(viewText.includes(expected), 'catalog view must render: ' + expected)
 }
 assert.ok(viewText.includes('/Users/demo/.agents/skills'), 'source rows show their root path')
@@ -410,278 +379,6 @@ function clickEvent() {
   return event
 }
 
-const enabledRow = skill({ name: 'on-skill', source: 'user-agents', origin: 'shared' })
-const disabledRow = skill({ name: 'off-skill', source: 'user-agents', origin: 'shared', modelInvocable: false })
-
-let toggled = null
-const onToggle = (next) => { toggled = next }
-
-const onSwitch = findByClass(client.SkillSwitch({ name: 'on-skill', on: true, pending: undefined, failed: null, onToggle }), 'dsm_switch')
-assert.equal(onSwitch.props['aria-checked'], 'true')
-assert.equal(onSwitch.props['data-on'], true)
-assert.equal(onSwitch.props.disabled, false)
-assert.ok(onSwitch.props.title.includes('文件原有的调用限制'), 'the tooltip explains the enabled state')
-
-const offSwitch = findByClass(client.SkillSwitch({ name: 'off-skill', on: false, pending: undefined, failed: null, onToggle }), 'dsm_switch')
-assert.equal(offSwitch.props['aria-checked'], 'false')
-assert.equal(offSwitch.props['data-on'], undefined)
-assert.ok(offSwitch.props.title.includes('Agent 看不到它'), 'the tooltip explains the disabled state')
-
-// Clicking asks for the opposite state and never falls through to row selection.
-const firstEvent = clickEvent()
-onSwitch.props.onClick(firstEvent)
-assert.equal(toggled, false, 'an enabled switch asks to disable')
-assert.equal(firstEvent.stopped, true, 'the click must not also select the row')
-offSwitch.props.onClick(clickEvent())
-assert.equal(toggled, true, 'a disabled switch asks to enable')
-
-// While a write is in flight the control shows the pending value and is inert.
-toggled = null
-const busySwitch = findByClass(client.SkillSwitch({ name: 'on-skill', on: true, pending: false, failed: null, onToggle }), 'dsm_switch')
-assert.equal(busySwitch.props['aria-checked'], 'false', 'the pending value is rendered')
-assert.equal(busySwitch.props['data-busy'], true)
-assert.equal(busySwitch.props.disabled, true)
-busySwitch.props.onClick(clickEvent())
-assert.equal(toggled, null, 'a busy switch ignores clicks')
-
-// A skill that cannot be parsed has no file worth rewriting.
-const lockedTree = client.SkillSwitch({ name: 'broken-skill', on: false, locked: true, lockedReason: '缺少 description', onToggle })
-const locked = findByClass(lockedTree, 'dsm_switch')
-assert.equal(locked.props.disabled, true)
-assert.ok(texts(lockedTree).some((line) => line.includes('无法切换')), 'the locked reason is shown')
-locked.props.onClick(clickEvent())
-assert.equal(toggled, null, 'a locked switch ignores clicks')
-
-// A failed write is reported next to the control, not swallowed.
-const failedTree = client.SkillSwitch({ name: 'on-skill', on: true, pending: undefined, failed: 'write-failed:EACCES', onToggle })
-assert.ok(texts(failedTree).some((line) => line.includes('write-failed:EACCES')), 'the error reaches the user')
-console.log('ok  switch: state, pending, locked, failure and click isolation')
-
-/* ------------------------------ groups ------------------------------ */
-
-const catalog = {
-  ...data,
-  totals: { skills: 2, effective: 2, shadowed: 0, invalid: 0, sources: 1 },
-  groups: [group({ id: 'user-agents', origin: 'shared', root: '/Users/demo/.agents/skills', skills: [enabledRow, disabledRow] })],
-}
-
-/**
- * One member row double.
- * @param {object} fields - overrides.
- * @returns {object} the member.
- */
-function member(fields) {
-  return {
-    ref: 'user-agents::' + fields.name,
-    source: 'user-agents',
-    name: fields.name,
-    enabled: fields.enabled ?? true,
-    missing: fields.missing ?? false,
-    valid: fields.valid ?? true,
-    onDisk: fields.onDisk ?? true,
-  }
-}
-
-/**
- * One resolved group double.
- * @param {object} fields - overrides.
- * @returns {object} the group view row.
- */
-function groupView(fields) {
-  const members = fields.members ?? []
-  return {
-    id: fields.id,
-    name: fields.name,
-    description: fields.description ?? '',
-    builtin: fields.builtin ?? false,
-    coversAll: fields.coversAll ?? false,
-    createdAt: 1767225600000,
-    updatedAt: 1767225600000,
-    members,
-    counts: {
-      total: members.length,
-      enabled: members.filter((row) => row.enabled).length,
-      disabled: members.filter((row) => !row.enabled).length,
-      missing: members.filter((row) => row.missing).length,
-    },
-  }
-}
-
-const groupsView = {
-  activeGroupId: 'default',
-  defaultGroupId: 'default',
-  store: '/Users/demo/.dsh/skill-manager/groups.json',
-  pending: { enable: [], disable: [] },
-  groups: [
-    groupView({
-      id: 'default',
-      name: 'default',
-      builtin: true,
-      coversAll: true,
-      members: [member({ name: 'on-skill' }), member({ name: 'off-skill', enabled: false, onDisk: false })],
-    }),
-    groupView({
-      id: 'g-1',
-      name: 'Docs only',
-      description: '窄配置',
-      members: [member({ name: 'on-skill' })],
-    }),
-  ],
-}
-
-assert.deepEqual(client.memberRows(catalog, groupsView.groups[0], '').map((row) => row.ref), ['user-agents::on-skill', 'user-agents::off-skill'])
-assert.deepEqual(client.memberRows(catalog, groupsView.groups[0], 'off').map((row) => row.name), ['off-skill'], 'members are searchable')
-assert.deepEqual(client.candidateRows(catalog, groupsView.groups[1], '').map((row) => row.name), ['off-skill'], 'only skills outside the group can be added')
-assert.deepEqual(client.candidateRows(catalog, groupsView.groups[0], ''), [], 'the default group already holds everything')
-assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::on-skill').map((row) => row.id), ['default', 'g-1'])
-assert.deepEqual(client.groupsContaining(groupsView, 'user-agents::off-skill').map((row) => row.id), ['default'])
-
-// The narrow group would disable the one skill it does not include.
-assert.deepEqual(client.activationImpact(catalog, groupsView.groups[1]), { enable: 1, disable: 1 },
-  'off-skill is already disabled on disk, so activating changes nothing')
-const wideGroup = groupView({ id: 'g-2', name: 'Wide', members: [member({ name: 'on-skill' }), member({ name: 'off-skill' })] })
-assert.deepEqual(client.activationImpact(catalog, wideGroup), { enable: 2, disable: 0 }, 'a group can also switch a skill back on')
-console.log('ok  group helpers: membership, candidates, activation impact')
-
-let action = null
-const groupHandlers = {
-  onSelect: (id) => { action = { select: id } },
-  onToggleMember: (row, next) => { action = { toggle: row.ref, next } },
-  onAddMember: (ref) => { action = { add: ref } },
-  onRemoveMember: (ref) => { action = { remove: ref } },
-  onAddMode: (next) => { action = { addMode: next } },
-  onStartCreate: () => { action = { create: true } },
-  onStartEdit: (row) => { action = { edit: row.id } },
-  onAskDelete: (id) => { action = { askDelete: id } },
-  onConfirmDelete: (id) => { action = { delete: id } },
-  onCancelDelete: () => {},
-  onAskActivate: (id) => { action = { askActivate: id } },
-  onConfirmActivate: (id) => { action = { activate: id } },
-  onCancelActivate: () => {},
-  onEditorField: () => {},
-  onSubmitEditor: () => {},
-  onCancelEditor: () => {},
-  onSelectSkill: () => {},
-  onCopyPath: () => {},
-}
-
-const groupsTree = client.GroupsView({
-  data: catalog,
-  view: groupsView,
-  selectedGroupId: 'default',
-  query: '',
-  onQuery: () => {},
-  addMode: false,
-  editor: null,
-  deleting: null,
-  activating: null,
-  selectedSkill: enabledRow,
-  detail: { status: 'ready', content: 'body', truncated: false },
-  copied: false,
-  busy: false,
-  memberPending: {},
-  memberFailures: {},
-  error: null,
-  ...groupHandlers,
-})
-const groupsText = texts(groupsTree).join('\n')
-for (const expected of ['技能分组 (2)', '新建分组', 'default', 'Docs only', '生效中', '2 个技能 · 1 开 · 1 关', 'default 分组固定包含全部技能', '/Users/demo/.dsh/skill-manager/groups.json']) {
-  assert.ok(groupsText.includes(expected), 'groups view must render: ' + expected)
-}
-// Two member rows carry a switch, and the preview head carries the labelled one.
-assert.equal(collectByClass(groupsTree, 'dsm_switch').length, 3)
-assert.ok(groupsText.includes('在本分组内启用'), 'the preview switch is labelled')
-
-// The built-in group offers no membership edits at all.
-assert.equal(groupsText.includes('添加技能'), false, 'the default group cannot take new members')
-assert.equal(groupsText.includes('移出'), false, 'the default group cannot lose members')
-
-// Flipping a member reports the reference and the requested state.
-const memberSwitches = collectByClass(groupsTree, 'dsm_switch')
-memberSwitches[0].props.onClick(clickEvent())
-assert.deepEqual(action, { toggle: 'user-agents::on-skill', next: false }, 'switching a member is a group-local edit')
-
-const narrowTree = client.GroupsView({
-  data: catalog,
-  view: groupsView,
-  selectedGroupId: 'g-1',
-  query: '',
-  onQuery: () => {},
-  addMode: false,
-  editor: null,
-  deleting: null,
-  activating: 'g-1',
-  selectedSkill: null,
-  detail: null,
-  copied: false,
-  busy: false,
-  memberPending: {},
-  memberFailures: {},
-  error: null,
-  ...groupHandlers,
-})
-const narrowText = texts(narrowTree).join('\n')
-for (const expected of ['添加技能', '移出', '编辑', '删除', '应用到本会话', '该分组仅属于本会话', '本会话选择 1 个、排除 1 个本地技能。']) {
-  assert.ok(narrowText.includes(expected), 'a custom group must offer: ' + expected)
-}
-console.log('ok  groups view: rows, counts, per-group switches and guarded actions')
-
-const addTree = client.GroupsView({
-  data: catalog,
-  view: groupsView,
-  selectedGroupId: 'g-1',
-  query: '',
-  onQuery: () => {},
-  addMode: true,
-  editor: null,
-  deleting: null,
-  activating: null,
-  selectedSkill: null,
-  detail: null,
-  copied: false,
-  busy: false,
-  memberPending: {},
-  memberFailures: {},
-  error: null,
-  ...groupHandlers,
-})
-const addText = texts(addTree).join('\n')
-assert.ok(addText.includes('返回成员列表'))
-assert.ok(addText.includes('off-skill'), 'the picker lists what is missing from the group')
-assert.equal(addText.includes('on-skill'), false, 'a skill already in the group is not offered again')
-const addButton = collectByClass(addTree, 'dsm_miniButton').find((node) => node.props.children === '加入')
-addButton.props.onClick(clickEvent())
-assert.deepEqual(action, { add: 'user-agents::off-skill' })
-console.log('ok  groups view: the picker adds catalog skills to the selected group')
-
-// Batch selection includes earlier searches, deduplicates visible results,
-// and sends nothing until the explicit add action.
-let batchSelection = ['user-agents::from-another-search']
-let batchAdded = false
-const batchTree = client.GroupsView({
-  data: catalog, view: groupsView, selectedGroupId: 'g-1', query: 'off', onQuery: () => {},
-  addMode: true, selectedSkill: null, busy: false, ...groupHandlers,
-  selectedRefs: batchSelection,
-  onToggleCandidate: (ref) => { action = { candidate: ref } },
-  onSelectCandidates: (refs) => { batchSelection = refs },
-  onAddSelected: () => { batchAdded = true },
-})
-const batchButtons = collectByClass(batchTree, 'dsm_miniButton')
-findByClass(batchTree, 'dsm_skillCheck').props.onChange()
-assert.deepEqual(action, { candidate: 'user-agents::off-skill' })
-batchButtons.find((node) => node.props.children === '全选结果').props.onClick(clickEvent())
-assert.deepEqual(batchSelection, ['user-agents::from-another-search', 'user-agents::off-skill'])
-assert.equal(batchAdded, false, 'selection never writes membership by itself')
-batchButtons.find((node) => node.props.children === '加入分组 (1)').props.onClick(clickEvent())
-assert.equal(batchAdded, true)
-batchButtons.find((node) => node.props.children === '清空选择').props.onClick(clickEvent())
-assert.deepEqual(batchSelection, [])
-assert.equal(collectByClass(addTree, 'dsm_miniButton').find((node) => node.props.children === '加入分组 (0)').props.disabled, true)
-const selectedMember = collectByClass(groupsTree, 'dsm_skillRow').find((node) => texts(node).includes('on-skill'))
-assert.equal(selectedMember.props['data-on'], true, 'selected member stays highlighted while previewing')
-assert.equal(findByClass(groupsTree, 'dsm_body').props['data-preview'], true, 'narrow screens expose selected preview')
-console.log('ok  batch picker retains search selections and requires explicit submission')
-
 let searchValue = 'review'
 let searchFocused = false
 const searchTree = client.SearchField({ query: searchValue, onQuery: (value) => { searchValue = value } })
@@ -690,95 +387,309 @@ assert.equal(searchValue, '')
 assert.equal(searchFocused, true, 'clear returns focus to search')
 const escape = Object.assign(clickEvent(), { key: 'Escape' })
 findByClass(searchTree, 'dsm_search').props.onKeyDown(escape)
-assert.equal(escape.stopped, true, 'Escape clears an active query before closing the dialog')
-let submitted = false
-const editorTree = client.GroupEditor({ editor: { name: 'Review', description: '' }, onField: () => {}, onSubmit: () => { submitted = true }, onCancel: () => {}, busy: false })
-assert.equal(editorTree.type, 'form')
-editorTree.props.onSubmit({ preventDefault: () => {} })
-assert.equal(submitted, true, 'Enter submits the group editor')
-submitted = false
-client.GroupEditor({ editor: { name: '  ', description: '' }, onSubmit: () => { submitted = true }, busy: false }).props.onSubmit({ preventDefault: () => {} })
-assert.equal(submitted, false, 'blank names cannot be submitted with Enter')
-console.log('ok  search clear, staged Escape and keyboard group submission')
+assert.equal(escape.stopped, true, 'Escape clears an active query before anything else')
+console.log('ok  search clear and staged Escape')
 
-/* --------------------------- membership chips ----------------------- */
-
-let membership = null
-const chips = client.MembershipChips({
-  view: groupsView,
-  skill: disabledRow,
-  busy: false,
-  onToggleMembership: (row, inside) => { membership = { group: row.id, inside } },
-})
-const chipButtons = collectByClass(chips, 'dsm_chip')
-assert.equal(chipButtons.length, 2, 'one locked chip for default, one per custom group')
-assert.equal(chipButtons[0].props.disabled, true, 'the default group is not a choice')
-assert.equal(chipButtons[1].props['data-on'], undefined, 'off-skill is not in the narrow group')
-chipButtons[1].props.onClick(clickEvent())
-assert.deepEqual(membership, { group: 'g-1', inside: true }, 'clicking an outside chip adds the skill')
-
-const insideChips = collectByClass(client.MembershipChips({
-  view: groupsView,
-  skill: enabledRow,
-  busy: false,
-  onToggleMembership: (row, inside) => { membership = { group: row.id, inside } },
-}), 'dsm_chip')
-assert.equal(insideChips[1].props['data-on'], true)
-insideChips[1].props.onClick(clickEvent())
-assert.deepEqual(membership, { group: 'g-1', inside: false }, 'clicking a member chip removes the skill')
-console.log('ok  catalog preview moves a skill in and out of groups')
-
-/* ------------------------------ panel ------------------------------- */
+/* ------------------------------- page ------------------------------- */
 
 resetHooks()
-const panelText = texts(client.SkillManagerPanel({ onClose: () => {} })).join('\n')
-assert.ok(panelText.includes('技能管理'), 'panel head carries the plugin title')
-assert.ok(panelText.includes('正在读取技能…'), 'panel starts in its loading state')
-assert.ok(panelText.includes('刷新'))
-console.log('ok  panel renders its loading state')
+const pageTree = client.SkillManagerPage({ sessionId: null })
+assert.equal(pageTree.type, 'section', 'the page is a main-area section, not a dialog overlay')
+assert.equal(pageTree.props.role, undefined)
+assert.equal(pageTree.props['aria-modal'], undefined)
+assert.ok(pageTree.props.className.includes('dsm_page'))
+const pageText = texts(pageTree).join('\n')
+assert.ok(pageText.includes('技能与 MCP'), 'page head carries the plugin title')
+assert.ok(pageText.includes('正在读取技能…'), 'page starts in its loading state')
+assert.ok(pageText.includes('刷新'))
+for (const absent of ['技能分组', '关闭']) assert.equal(pageText.includes(absent), false, 'page must not render: ' + absent)
+assert.equal(findByClass(pageTree, 'dsm_head').props['data-window-drag'], true, 'the header row drags the macOS window')
+console.log('ok  page renders as a standalone section without group tabs or a close button')
 
-/* Session navigation remounts the panel and removes its subscription on dispose. */
-let selectedSession = 'session-a'
-let selectionListener
-let unsubscribed = false
-const panelMount = client.mountPanel(null, { list: {
-  getSnapshot: () => ({ current: selectedSession }),
-  subscribe: listener => { selectionListener = listener; return () => { unsubscribed = true } },
-} })
-panelMount.open()
-assert.equal(renderedPanel.props.sessionId, 'session-a')
-assert.equal(renderedPanel.props.key, 'session-a')
-selectedSession = 'session-b'
-selectionListener()
-assert.equal(renderedPanel.props.sessionId, 'session-b')
-assert.equal(renderedPanel.props.key, 'session-b', 'new session cannot reuse previous request state')
-selectedSession = undefined
-selectionListener()
-assert.ok(texts(renderedPanel).join(' ').includes('请先打开一个会话'))
-panelMount.dispose()
-assert.equal(unsubscribed, true)
-assert.equal(renderedPanel, null)
-console.log('ok  session selection, keyed remount, no-session UI and subscription cleanup')
+assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ current: 'chat-a' }) } }), 'chat-a')
+assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ current: undefined }) } }), null)
+assert.equal(client.currentSessionId(undefined), null)
+assert.equal(client.currentSessionId({ list: { getSnapshot: () => { throw new Error('gone') } } }), null)
+resetHooks()
+const routed = client.createSkillManagerRoute({ list: { getSnapshot: () => ({ current: 'chat-b' }), subscribe: () => () => {} } })()
+assert.equal(routed.type, client.SkillManagerPage)
+assert.equal(routed.props.sessionId, 'chat-b')
+assert.equal(routed.props.key, 'chat-b', 'switching conversations remounts the page state')
+resetHooks()
+const libraryRoute = client.createSkillManagerRoute(undefined)()
+assert.equal(libraryRoute.props.key, 'library', 'the page also opens without a conversation')
+console.log('ok  route follows the current session and keys the page by it')
 
 /* ------------------------------ apply ------------------------------- */
 
 let registeredNamespace = null
 const disposers = []
+const registrations = new Map()
+const disposedSlots = []
+let leftPanel = null
+let activePanelId = 'dsh-skill-manager'
 client.apply({
   effect: (fn) => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
+  get: (name) => name === 'layout' ? {
+    panelInfo: { getSnapshot: () => ({ activePanelId }) },
+    selectPanel: (id) => { leftPanel = id },
+  } : undefined,
   locale: {
     register: (namespace, dictionaries) => {
       registeredNamespace = { namespace, locales: Object.keys(dictionaries) }
       return () => {}
     },
-    bind: () => (key) => key,
+    bind: () => (key, values = {}) => (client.zh[key] ?? key).replace(/\{(\w+)\}/g, (match, name) => String(values[name] ?? match)),
     subscribe: () => () => {},
+  },
+  sessions: { list: { getSnapshot: () => ({ current: 'chat-c' }), subscribe: () => () => {} } },
+  slots: {
+    inject: (name, callback) => {
+      callback()
+      return () => { disposedSlots.push(name) }
+    },
+    register: (options, component) => { registrations.set(options.name, { options, component }) },
   },
 })
 assert.deepEqual(registeredNamespace, { namespace: 'skill-manager', locales: ['zh', 'en'] })
 assert.equal(styleTags.length, 1, 'the stylesheet is injected once')
-assert.match(styleTags[0].textContent, /dsm_entry/)
+assert.match(styleTags[0].textContent, /dsm_page/)
+assert.deepEqual([...registrations.keys()].sort(), ['main', 'sidebar.panellist'], 'only the page and its launcher are registered')
+const mainPage = registrations.get('main')
+const launcher = registrations.get('sidebar.panellist')
+assert.equal(mainPage.options.key, 'dsh-skill-manager', 'the page is a uniquely keyed main panel')
+assert.equal(launcher.options.id, mainPage.options.key, 'the sidebar entry addresses the same panel key')
+assert.equal(launcher.options.order, 25, 'the entry sits right after the context-insight entry')
+assert.equal(launcher.options.label(), '技能与 MCP')
+const icon = launcher.component({ size: 16 })
+assert.equal(icon.type, 'svg')
+assert.equal(icon.props.width, 16, 'the icon honours the sidebar size')
+resetHooks()
+assert.equal(mainPage.component().props.sessionId, 'chat-c', 'the page reads the current session')
 for (const dispose of disposers) dispose()
-console.log('ok  apply registers copy, styles and disposable UI mounts')
+assert.deepEqual(disposedSlots.sort(), ['main', 'sidebar.panellist'], 'both registrations are released')
+assert.equal(leftPanel, null, 'disposal leaves the page when it is the selected panel')
+leftPanel = 'untouched'
+activePanelId = 'plugins'
+for (const dispose of disposers) dispose()
+assert.equal(leftPanel, 'untouched', 'disposal never resets another selected panel')
+console.log('ok  apply registers copy, styles, the main page and its sidebar entry')
+
+
+/* ------------------------------- MCP -------------------------------- */
+
+assert.deepEqual(client.textToDict('A=1\n# note\n\nTOKEN=!!js process.env.T\nB= x=y ', '='), { A: '1', TOKEN: { __jsExpr: 'process.env.T' }, B: 'x=y' })
+assert.deepEqual(client.textToDict('Authorization: Bearer a:b', ':'), { Authorization: 'Bearer a:b' })
+assert.equal(client.dictToText({ A: '1', T: { js: 'process.env.T' } }, '='), 'A=1\nT=!!js process.env.T')
+const stdioServer = {
+  id: 'mcp-docs', serverName: 'docs', transport: 'stdio', disabled: false, state: 'active', editable: true,
+  config: { serverName: 'docs', transport: 'stdio', command: 'npx', args: ['-y', 'docs'], env: { TOKEN: { js: 'process.env.T' } }, toolCallTimeoutMs: 30000 },
+  tools: [{ name: 'search', description: 'Search the docs' }],
+}
+const editDraft = client.mcpDraft(stdioServer)
+assert.equal(editDraft.mode, 'edit')
+assert.equal(editDraft.args, '-y\ndocs')
+assert.deepEqual(client.draftConfig(editDraft), { serverName: 'docs', transport: 'stdio', toolCallTimeoutMs: 30000, command: 'npx', args: ['-y', 'docs'], env: { TOKEN: { __jsExpr: 'process.env.T' } }, cwd: '' },
+  'an edit round-trips expressions instead of resolving them')
+assert.deepEqual(client.draftConfig({ ...client.mcpDraft(null), serverName: ' web ', transport: 'streamable-http', url: 'https://x/mcp', headers: 'X-Key: !!js process.env.K' }),
+  { serverName: 'web', transport: 'streamable-http', url: 'https://x/mcp', headers: { 'X-Key': { __jsExpr: 'process.env.K' } } })
+
+const mcpActions = []
+const mcpState = (overrides = {}) => ({
+  state: { status: 'ready', data: { available: true, live: true, servers: [] } }, servers: [], selected: null, busy: false, confirmDelete: null,
+  select: id => mcpActions.push(['select', id]), startCreate: () => mcpActions.push(['create']), startEdit: s => mcpActions.push(['edit', s.id]),
+  toggle: s => mcpActions.push(['toggle', s.id]), askDelete: id => mcpActions.push(['ask', id]), cancelDelete: () => {}, remove: id => mcpActions.push(['remove', id]),
+  ...overrides,
+})
+const emptyMcp = client.McpView({ mcp: mcpState(), onBack: () => {} })
+assert.ok(texts(emptyMcp).join('\n').includes('还没有配置 MCP 服务'))
+collectByClass(emptyMcp, 'dsm_miniButton').find(node => node.props.children === '添加 MCP 服务').props.onClick()
+assert.deepEqual(mcpActions.pop(), ['create'])
+const failedServer = { ...stdioServer, id: 'mcp-bad', serverName: 'bad', state: 'failed', diagnostic: 'spawn bad ENOENT', tools: [] }
+const bundled = { ...stdioServer, id: 'bundle-mcp', serverName: 'bundled', editable: false }
+const detailTree = client.McpView({ mcp: mcpState({ servers: [stdioServer, failedServer, bundled], selected: stdioServer }), onBack: () => {} })
+const detailText = texts(detailTree).join('\n')
+for (const expected of ['共 3 个 MCP 服务', 'docs', '运行中', '启动失败', '1 个工具', 'npx -y docs', 'TOKEN', '30000 ms', '工具 (1)', 'Search the docs', '编辑', '停用', '删除']) assert.ok(detailText.includes(expected), 'mcp view must render: ' + expected)
+assert.equal(detailText.includes('process.env.T'), false, 'env values are not shown in details')
+const detailButtons = collectByClass(detailTree, 'dsm_miniButton')
+detailButtons.find(node => node.props.children === '停用').props.onClick()
+assert.deepEqual(mcpActions.pop(), ['toggle', 'mcp-docs'])
+detailButtons.find(node => node.props.children === '删除').props.onClick()
+assert.deepEqual(mcpActions.pop(), ['ask', 'mcp-docs'])
+const failedText = texts(client.McpView({ mcp: mcpState({ servers: [failedServer], selected: failedServer }), onBack: () => {} })).join('\n')
+assert.ok(failedText.includes('启动失败：spawn bad ENOENT'))
+const readOnlyTree = client.McpView({ mcp: mcpState({ servers: [bundled], selected: bundled }), onBack: () => {} })
+assert.ok(texts(readOnlyTree).join('\n').includes('此处只读'))
+assert.equal(collectByClass(readOnlyTree, 'dsm_miniButton').some(node => node.props.children === '删除'), false, 'bundle-provided servers cannot be deleted here')
+const confirmText = texts(client.McpView({ mcp: mcpState({ servers: [stdioServer], selected: stdioServer, confirmDelete: 'mcp-docs' }), onBack: () => {} })).join('\n')
+assert.ok(confirmText.includes('删除 MCP 服务「docs」'))
+const formTree = client.McpForm({ draft: client.mcpDraft(null), busy: false, error: 'duplicate-server-name', onChange: () => {}, onCancel: () => {}, onSubmit: () => {} })
+const formText = texts(formTree).join('\n')
+for (const expected of ['添加 MCP 服务', '服务名称', '本地命令 (stdio)', '远程服务 (HTTP)', '命令', '环境变量', '已有同名的 MCP 服务。']) assert.ok(formText.includes(expected), 'mcp form must render: ' + expected)
+resetHooks()
+const mergedPage = client.SkillManagerPage({ sessionId: null })
+assert.equal(collectByClass(mergedPage, 'dsm_segment').length, 0, 'skills and MCP share one page: no tab switch')
+// Actions live in a fixed toolbar, grouped by kind, independent of the selection.
+const actionBar = findByClass(mergedPage, 'dsm_actionBar')
+assert.ok(actionBar, 'actions sit in a toolbar under the title')
+assert.equal(findByClass(findByClass(mergedPage, 'dsm_head'), 'dsm_pill'), null, 'the title row carries no actions')
+const actionGroups = collectByClass(actionBar, 'dsm_actionGroup').map(group => collectByClass(group, 'dsm_pill').map(pill => texts(pill.props.children).join('')))
+assert.deepEqual(actionGroups, [['创建技能', '安装技能', '从其他 Agent 导入技能'], ['添加 MCP 服务', '从其他 Agent 导入 MCP 服务']])
+assert.deepEqual(collectByClass(actionBar, 'dsm_actionGroupLabel').map(label => texts(label.props.children).join('')), ['技能', 'MCP'])
+// The source column carries both kinds: skill sources, then the MCP servers entry.
+const navPicks = []
+const mergedNav = client.SourceColumn({ data, selected: ':mcp', onSelect: id => navPicks.push(id), mcp: { count: 4, running: 3 } })
+const navText = texts(mergedNav).join('\n')
+for (const expected of ['技能', 'MCP 服务', '4', '3 个运行中', '本机公共技能']) assert.ok(navText.includes(expected), 'source column must render: ' + expected)
+assert.equal(navText.includes('全部来源'), false, 'no separate "all sources" row')
+const navHeaders = collectByClass(mergedNav, 'dsm_navHeader')
+assert.deepEqual(navHeaders.map(node => node.props['data-nav']), ['skills', 'mcp'], 'Skills and MCP servers are the two section headers')
+navHeaders[0].props.onClick()
+assert.deepEqual(navPicks.pop(), 'all', 'the Skills header shows every skill')
+const mcpEntry = navHeaders[1]
+assert.equal(mcpEntry.props['data-on'], true)
+mcpEntry.props.onClick()
+assert.deepEqual(navPicks, [':mcp'])
+assert.equal(texts(client.SourceColumn({ data, selected: 'all', onSelect: () => {} })).join('\n').includes('MCP 服务'), false, 'the MCP entry is opt-in')
+const mcpWithNav = client.McpView({ mcp: mcpState({ servers: [stdioServer], selected: stdioServer }), onBack: () => {}, nav: mergedNav })
+assert.equal(mcpWithNav.props['data-view'], 'mcp-nav', 'MCP columns sit beside the shared source column')
+assert.equal(findByClass(mcpWithNav, 'dsm_sources'), mergedNav)
+console.log('ok  mcp ui: draft conversion, list/detail rendering, read-only rows, confirmation, form and merged navigation')
+
+
+/* --------------------------- agent grouping ------------------------- */
+
+const groupSources = [
+  { id: 'claude-code', agent: 'Claude Code', label: 'Claude Code', scope: 'user', path: '/h/.claude/skills', found: true, count: 2 },
+  { id: 'codex', agent: 'Codex', label: 'Codex', scope: 'user', path: '/h/.codex/skills', found: true, count: 1 },
+  { id: 'cursor-builtin', agent: 'Cursor', label: 'Cursor', scope: 'builtin', path: '/h/.cursor/skills-cursor', found: true, count: 1 },
+  { id: 'gemini', agent: 'Gemini CLI', label: 'Gemini CLI', scope: 'user', path: '/h/.gemini/skills', found: false, count: 0 },
+  { id: 'claude-plugin:superpowers', agent: 'Claude Code', label: 'Claude Code · superpowers', plugin: 'superpowers', scope: 'plugin', path: '/h/p/superpowers/skills', found: true, count: 1 },
+]
+const origin = (source, extra = {}) => ({ source, agent: groupSources.find(row => row.id === source).agent, label: groupSources.find(row => row.id === source).label, scope: 'user', path: '/x/' + source, ...extra })
+const groupRows = [
+  { key: 'review', name: 'review', origins: [origin('claude-code'), origin('codex')] },
+  { key: 'solo', name: 'solo', origins: [origin('claude-code')] },
+  { key: 'brainstorm', name: 'brainstorm', origins: [origin('claude-plugin:superpowers')] },
+  { key: 'rule', name: 'rule', origins: [origin('cursor-builtin')] },
+]
+const grouped = client.agentGroups(groupSources, groupRows)
+assert.deepEqual(grouped.map(group => group.agent), ['Claude Code', 'Codex', 'Cursor', 'Gemini CLI'], 'one group per agent, in scan order')
+assert.deepEqual(grouped[0].sections.map(section => [section.title, section.rows.map(row => row.key)]), [['用户目录', ['review', 'solo']], ['插件 superpowers', ['brainstorm']]], 'agents split by location, plugins included')
+assert.deepEqual(grouped[1].rows.map(row => row.key), ['review'], 'a skill shared by two agents appears under both')
+assert.equal(grouped[2].sections[0].title, '内置')
+assert.equal(grouped[3].found, false)
+console.log('ok  agent grouping: agents in scan order, locations as sections, shared items under each agent')
+
+/* ------------------------ combined import page ---------------------- */
+
+const importActions = []
+const mcpSources = [
+  { id: 'claude-code', agent: 'Claude Code', label: 'Claude Code', scope: 'user', path: '/h/.claude.json', found: true, count: 2 },
+  { id: 'claude-desktop', agent: 'Claude Desktop', label: 'Claude Desktop', scope: 'user', path: '/h/desktop.json', found: true, count: 1 },
+  { id: 'windsurf', agent: 'Windsurf', label: 'Windsurf', scope: 'user', path: '/h/w.json', found: false, count: 0 },
+]
+const mcpOrigin = (source, name) => ({ source, agent: mcpSources.find(row => row.id === source).agent, label: mcpSources.find(row => row.id === source).label, scope: 'user', path: mcpSources.find(row => row.id === source).path, name })
+const mcpCandidate = overrides => ({ key: 'claude-code:pmp', name: 'pmp', serverName: 'pmp', transport: 'stdio', supported: true, disabled: false, imported: null,
+  summary: 'npx -y pmp-mcp', envKeys: ['PMP_TOKEN'], headerKeys: [], literalSecrets: true, origins: [mcpOrigin('claude-code', 'pmp'), mcpOrigin('claude-desktop', 'pmp')], ...overrides })
+const mcpCandidates = [mcpCandidate({}), mcpCandidate({ key: 'claude-code:old', name: 'old', supported: false, reason: 'sse-unsupported', literalSecrets: false, envKeys: [], origins: [mcpOrigin('claude-code', 'old')] })]
+const skillCandidate = overrides => ({ key: 'claude-code:bundle:review', name: 'review', description: 'Review code', valid: true, reason: null, format: 'bundle', status: 'new', importable: true, variants: 1,
+  origins: [origin('claude-code'), origin('codex')], ...overrides })
+const skillCandidates = [skillCandidate({}), skillCandidate({ key: 'claude-code:bundle:taken', name: 'taken', status: 'conflict', importable: false, origins: [origin('claude-code')] }),
+  skillCandidate({ key: 'claude-plugin:superpowers:bundle:brainstorm', name: 'brainstorm', origins: [origin('claude-plugin:superpowers')] })]
+const importSkills = (overrides = {}) => ({
+  state: { status: 'ready', data: { sources: groupSources, candidates: skillCandidates } }, candidates: skillCandidates, picked: [], query: '', onlyNew: false,
+  scope: 'user', mode: 'copy', busy: false, error: null, results: null, rescan: () => {}, close: () => importActions.push(['close-skills']),
+  setQuery: () => {}, setOnlyNew: () => {}, setScope: () => {}, setMode: () => {}, pick: (key, on) => importActions.push(['skill', key, on]),
+  pickKeys: (keys, on) => importActions.push(['skills', keys, on]), importPicked: () => {}, ...overrides,
+})
+const importMcp = (overrides = {}) => ({
+  discovery: { status: 'ready', data: { sources: mcpSources, candidates: mcpCandidates } }, picked: {}, busy: false, error: null, feedback: null,
+  discover: () => {}, closeDiscover: () => importActions.push(['close-mcp']), pick: (key, on) => importActions.push(['mcp', key, on]),
+  pickMany: (keys, on) => importActions.push(['mcps', keys, on]), rename: () => {}, ...overrides,
+})
+const importTree = (skillsOverrides, mcpOverrides, agent = null) => client.ImportView({ skills: importSkills(skillsOverrides), mcp: importMcp(mcpOverrides), hasSession: false, agent, onAgent: name => importActions.push(['agent', name]), onImport: () => importActions.push(['import']) })
+const combined = importTree()
+const combinedNav = collectByClass(findByClass(combined, 'dsm_sources'), 'dsm_sourceRow').map(row => texts(row.props.children).join(' '))
+assert.deepEqual(combinedNav, ['Claude Code 5 技能 2 可导入 · MCP 1 可导入', 'Codex 1 技能 1 可导入', 'Cursor 0 没有条目', 'Claude Desktop 1 MCP 1 可导入'], 'one agent list across skills and MCP')
+assert.ok(texts(findByClass(combined, 'dsm_navMissing')).join('').includes('Gemini CLI、Windsurf'))
+const blockHeads = collectByClass(combined, 'dsm_discoverBlockHead').map(head => texts(head.props.children).filter(text => !/^\d+$/.test(text)).join(''))
+assert.deepEqual(blockHeads, ['技能', 'MCP'], 'the agent shows a Skills block and an MCP block')
+const combinedText = texts(combined).join('\n')
+for (const expected of ['从其他 Agent 导入', 'review', '也在 Codex', 'brainstorm', '插件 superpowers', 'pmp', '也在 Claude Desktop', 'SSE 传输暂不支持', '已选 0 个技能、0 个 MCP 服务', '全选 Claude Code', '导入所选 (0)']) assert.ok(combinedText.includes(expected), 'import page must render: ' + expected)
+const combinedChecks = collectByClass(combined, 'dsm_skillCheck')
+assert.deepEqual(combinedChecks.map(node => node.props.disabled), [false, true, false, false, true])
+combinedChecks[0].props.onChange({ target: { checked: true } })
+assert.deepEqual(importActions.pop(), ['skill', 'claude-code:bundle:review', true])
+combinedChecks[3].props.onChange({ target: { checked: true } })
+assert.deepEqual(importActions.pop(), ['mcp', 'claude-code:pmp', true])
+collectByClass(combined, 'dsm_miniButton').find(node => node.props.children === '全选 Claude Code').props.onClick()
+assert.deepEqual(importActions.splice(-2), [['skills', ['claude-code:bundle:review', 'claude-plugin:superpowers:bundle:brainstorm'], true], ['mcps', ['claude-code:pmp'], true]], 'select-all covers both kinds for the agent')
+collectByClass(combined, 'dsm_miniButton').find(node => node.props.children === '完成').props.onClick()
+assert.deepEqual(importActions.splice(-2), [['close-skills'], ['close-mcp']])
+const scopeSelect = collectByClass(combined, 'dsm_input').find(node => node.type === 'select')
+assert.equal(scopeSelect.props.disabled, true, 'skill options wait for a picked skill')
+const pickedCombined = importTree({ picked: ['claude-code:bundle:review'] }, { picked: { 'claude-code:pmp': 'pmp' } })
+assert.ok(texts(pickedCombined).join('\n').includes('已选 1 个技能、1 个 MCP 服务'))
+collectByClass(pickedCombined, 'dsm_miniButton').find(node => node.props.children === '导入所选 (2)').props.onClick()
+assert.deepEqual(importActions.pop(), ['import'])
+const desktop = importTree({}, {}, 'Claude Desktop')
+assert.deepEqual(collectByClass(desktop, 'dsm_discoverBlockHead').length, 2)
+assert.ok(texts(desktop).join('\n').includes('没有条目'), 'an agent without skills says so in its Skills block')
+const loadingTree = client.ImportView({ skills: importSkills({ state: { status: 'loading', data: null } }), mcp: importMcp({ discovery: { status: 'loading', data: null } }), hasSession: false, agent: null, onAgent: () => {}, onImport: () => {} })
+assert.ok(texts(loadingTree).join('\n').includes('正在扫描本机其他 Agent…'))
+const onlySkills = client.ImportView({ skills: importSkills(), mcp: importMcp(), hasSession: false, agent: null, onAgent: () => {}, onImport: () => {}, kind: 'skills' })
+assert.deepEqual(collectByClass(onlySkills, 'dsm_discoverBlock').map(block => block.props['data-kind']), ['skills'])
+assert.ok(texts(onlySkills).join('\n').includes('从其他 Agent 导入技能'))
+assert.deepEqual(collectByClass(findByClass(onlySkills, 'dsm_sources'), 'dsm_sourceRow').map(row => texts(row.props.children)[0]), ['Claude Code', 'Codex', 'Cursor'], 'the skills page lists only agents with skill folders')
+const onlyMcp = client.ImportView({ skills: importSkills({ state: null }), mcp: importMcp(), hasSession: false, agent: null, onAgent: () => {}, onImport: () => {}, kind: 'mcp' })
+assert.deepEqual(collectByClass(onlyMcp, 'dsm_discoverBlock').map(block => block.props['data-kind']), ['mcp'])
+assert.equal(collectByClass(onlyMcp, 'dsm_input').some(node => node.type === 'select'), false, 'no skill options on the MCP page')
+assert.ok(texts(onlyMcp).join('\n').includes('已选 0 个 MCP 服务'))
+assert.deepEqual(collectByClass(findByClass(onlyMcp, 'dsm_sources'), 'dsm_sourceRow').map(row => texts(row.props.children)[0]), ['Claude Code', 'Claude Desktop'])
+console.log('ok  import pages: per-kind pages for skills and MCP, plus the combined view')
+
+/* ----------------- grouping with hosts before `agent` --------------- */
+
+// A host that has not restarted since the upgrade sends plugin folders as
+// "Claude Code · <plugin>" without `agent`/`plugin`: they must still merge.
+const legacySources = [
+  { id: 'claude-code', label: 'Claude Code', scope: 'user', path: '/h/.claude/skills', found: true, count: 1 },
+  { id: 'claude-plugin:superpowers@official', label: 'Claude Code · superpowers', scope: 'plugin', path: '/h/p/s/skills', found: true, count: 1 },
+  { id: 'claude-plugin:codex@openai-codex', label: 'Claude Code · codex', scope: 'plugin', path: '/h/p/c/skills', found: true, count: 1 },
+  { id: 'claude-plugin:shopee-gas-expert@x', label: 'Claude Code · shopee-gas-expert', scope: 'plugin', path: '/h/p/g/skills', found: true, count: 1 },
+  { id: 'codex', label: 'Codex', scope: 'user', path: '/h/.codex/skills', found: true, count: 1 },
+]
+const legacyRows = [
+  { key: 'a', name: 'a', origins: [{ source: 'claude-code', label: 'Claude Code' }, { source: 'codex', label: 'Codex' }] },
+  { key: 'b', name: 'b', origins: [{ source: 'claude-plugin:superpowers@official', label: 'Claude Code · superpowers' }] },
+  { key: 'c', name: 'c', origins: [{ source: 'claude-plugin:codex@openai-codex', label: 'Claude Code · codex' }] },
+  { key: 'd', name: 'd', origins: [{ source: 'claude-plugin:shopee-gas-expert@x', label: 'Claude Code · shopee-gas-expert' }] },
+]
+const legacyGroups = client.agentGroups(legacySources, legacyRows)
+assert.deepEqual(legacyGroups.map(group => group.agent), ['Claude Code', 'Codex'], 'plugin folders belong to Claude Code even without the agent field')
+assert.deepEqual(legacyGroups[0].sections.map(section => section.title), ['用户目录', '插件 superpowers', '插件 codex', '插件 shopee-gas-expert'])
+assert.equal(client.agentOf({ label: 'Claude Code · superpowers' }), 'Claude Code')
+console.log('ok  grouping before a host restart: legacy "Claude Code · plugin" labels merge into Claude Code')
+
+
+/* ------------------------ legacy MCP repair -------------------------- */
+
+const repairCalls = []
+const legacyTree = client.McpView({ mcp: mcpState({ state: { status: 'ready', data: { available: true, live: true, servers: [], legacy: { count: 3, duplicates: 2 } } }, repair: () => repairCalls.push('repair') }), onBack: () => {} })
+assert.ok(texts(legacyTree).join('\n').includes('有 3 条由旧版本写入、一直未生效的 MCP 配置（其中 2 条重复）'))
+collectByClass(legacyTree, 'dsm_miniButton').find(node => node.props.children === '修复并加载').props.onClick()
+assert.deepEqual(repairCalls, ['repair'])
+assert.equal(findByClass(client.McpView({ mcp: mcpState(), onBack: () => {} }), 'dsm_repair'), null, 'no banner without legacy rows')
+console.log('ok  legacy MCP rows: banner with counts and one-click repair')
+
+
+/* --------------------------- title row only -------------------------- */
+
+resetHooks()
+const titleRow = findByClass(client.SkillManagerPage({ sessionId: null }), 'dsm_head')
+assert.equal(findByClass(titleRow, 'dsm_subtitle'), null, 'the title row carries no summary line')
+assert.deepEqual(texts(titleRow.props.children), ['技能与 MCP'])
+console.log('ok  title row shows only the title')
 
 console.log('\nbrowser half: all checks passed')

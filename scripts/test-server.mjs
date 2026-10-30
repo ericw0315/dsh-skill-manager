@@ -11,13 +11,9 @@ import { join } from 'node:path'
 
 import {
   ROUTES, apply, collectCatalog, findProjectRoot, isLoopbackAddress,
-  loadSkillDetail, parseFrontmatter, readFlag, readGroupView, readInvocation,
-  readRegistry, readSkillsService, resolveRoots, runGroupAction,
+  loadSkillDetail, parseFrontmatter, readFlag, readInvocation,
+  readRegistry, readSkillsService, resolveRoots,
 } from '../lib/index.js'
-import {
-  DEFAULT_GROUP_ID, mutateStore, normalizeStore, parseRef,
-  resolveGroup, sanitizeRefs,
-} from '../lib/groups.js'
 
 /**
  * A context double that enforces Cordis's inject fence: reading any service
@@ -261,7 +257,7 @@ function fakeResponse() {
 async function testRoutes() {
   const routes = new Map()
   apply({ on: () => {}, webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
-  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list, ROUTES.toggle, ROUTES.groups, ROUTES.groupsMutate].sort())
+  assert.deepEqual([...routes.keys()].sort(), [ROUTES.detail, ROUTES.health, ROUTES.list, ROUTES.create, ROUTES.install, ROUTES.delete, ROUTES.mcpList, ROUTES.mcpMutate, ROUTES.mcpDiscover, ROUTES.discover, ROUTES.import].sort())
 
   assert.equal(isLoopbackAddress('127.0.0.1'), true)
   assert.equal(isLoopbackAddress('::1'), true)
@@ -341,51 +337,6 @@ async function testOverRealSocket() {
 
 
 /**
- * The frontmatter rewriter: exactly one key changes, everything else survives.
- * @returns {void}
- */
-async function runSwitchRouteChecks(project) {
-  const routes = new Map()
-  apply({ on: () => {}, webServer: { register: ({ path, handler }) => routes.set(path, handler) } })
-  const handler = routes.get(ROUTES.toggle)
-
-  /**
-   * Drive the route with one JSON body.
-   * @param {object} options - request shape.
-   * @returns {Promise<object>} status and parsed payload.
-   */
-  const call = async ({ method = 'POST', body = {}, peer = '127.0.0.1', host = '127.0.0.1:3080', raw = null } = {}) => {
-    const res = fakeResponse()
-    const text = raw ?? JSON.stringify(body)
-    const req = Readable.from([Buffer.from(text, 'utf8')])
-    req.method = method
-    req.url = ROUTES.toggle
-    req.socket = { remoteAddress: peer }
-    req.headers = { host }
-    await handler(req, res)
-    return { status: res.state.status, payload: res.state.body === undefined ? null : JSON.parse(res.state.body) }
-  }
-
-  assert.equal((await call({ method: 'GET' })).status, 405, 'the switch is POST-only')
-  assert.equal((await call({ peer: '192.168.1.20', host: '192.168.1.20:3080' })).status, 403, 'LAN callers cannot write')
-  assert.equal((await call({ raw: 'not json' })).payload.error, 'invalid-body')
-  assert.equal((await call({ raw: '[1,2]' })).payload.error, 'invalid-body')
-  assert.equal((await call({ raw: '{"pad":"' + 'x'.repeat(9000) + '"}' })).payload.error, 'body-too-large')
-  assert.equal((await call({ body: { source: 'user-agents', name: 'public-only', cwd: project } })).payload.error, 'invalid-enabled')
-
-  const denied = await call({ body: { source: 'user-agents', name: '../escape', enabled: false, cwd: project } })
-  assert.equal(denied.status, 400)
-  assert.equal(denied.payload.error, 'invalid-name')
-
-  const ok = await call({ body: { source: 'user-agents', name: 'public-only', enabled: false, cwd: project } })
-  assert.equal(ok.status, 200)
-  assert.equal(ok.payload.ok, true)
-  assert.equal(ok.payload.skill.modelInvocable, false)
-  await call({ body: { source: 'user-agents', name: 'public-only', enabled: true, cwd: project } })
-  console.log('ok  switch route: POST-only, loopback-only, bounded body, real effect')
-}
-
-/**
  * The inject fence: the plugin must never read an undeclared service directly.
  * @returns {Promise<void>} resolves when the checks pass.
  */
@@ -437,99 +388,9 @@ async function testInjectFence() {
 }
 
 
-/* ------------------------------------------------------------------ *
- * Groups
- * ------------------------------------------------------------------ */
-
-/**
- * The store normalizer: anything unusable is dropped, the built-in group is an
- * invariant rather than a row that happens to be there.
- * @returns {void}
- */
-function testStoreNormalization() {
-  const fresh = normalizeStore(null)
-  assert.equal(fresh.groups.length, 1)
-  assert.equal(fresh.groups[0].id, DEFAULT_GROUP_ID)
-  assert.equal(fresh.groups[0].builtin, true)
-  assert.equal(fresh.groups[0].members, null, 'the built-in group is resolved against the catalog, not stored')
-  assert.equal(fresh.activeGroupId, DEFAULT_GROUP_ID)
-
-  const messy = normalizeStore({
-    activeGroupId: 'ghost',
-    groups: [
-      { id: 'g-1', name: '  Frontend  ', members: ['user-agents::a', 'user-agents::a', 'bad ref', 42, '../../etc::x'], disabled: ['user-agents::a'] },
-      { id: 'g-1', name: 'duplicate id' },
-      { id: 'bad id', name: 'x' },
-      null,
-      { id: DEFAULT_GROUP_ID, name: 'renamed', disabled: ['user-dsh::keep'] },
-    ],
-  })
-  assert.deepEqual(messy.groups.map((group) => group.id), [DEFAULT_GROUP_ID, 'g-1'])
-  assert.equal(messy.groups[0].name, DEFAULT_GROUP_ID, 'the built-in group cannot be renamed through the file either')
-  assert.deepEqual(messy.groups[0].disabled, ['user-dsh::keep'], 'its switches do survive a reload')
-  assert.equal(messy.groups[1].name, 'Frontend')
-  assert.deepEqual(messy.groups[1].members, ['user-agents::a'], 'malformed references never enter a group')
-  assert.equal(messy.activeGroupId, DEFAULT_GROUP_ID, 'an active id with no group falls back')
-
-  assert.deepEqual(parseRef('user-agents::flat-one'), { source: 'user-agents', name: 'flat-one' })
-  assert.equal(parseRef('user-agents::../escape'), null)
-  assert.equal(parseRef('user-agents:flat-one'), null)
-  assert.equal(parseRef(42), null)
-  assert.deepEqual(sanitizeRefs(['a::b', 'a::b', '/etc/passwd']), ['a::b'])
-  console.log('ok  group store normalizes, de-duplicates and refuses path-like references')
-}
-
-/**
- * The pure mutation surface, including everything it must refuse.
- * @returns {void}
- */
-function testMutations() {
-  const base = normalizeStore(null)
-  const created = mutateStore(base, { action: 'create', name: 'Frontend', description: 'ui work', refs: ['user-dsh::alpha'] })
-  assert.equal(created.ok, true)
-  assert.equal(created.applies, false, 'a new group is not active, so nothing is written')
-  const id = created.groupId
-  const store = created.store
-  assert.equal(store.groups.length, 2)
-
-  assert.equal(mutateStore(store, { action: 'create', name: 'frontend' }).error, 'duplicate-name')
-  assert.equal(mutateStore(store, { action: 'create', name: '   ' }).error, 'invalid-name')
-  assert.equal(mutateStore(store, { action: 'delete', id: DEFAULT_GROUP_ID }).error, 'builtin-group-locked')
-  assert.equal(mutateStore(store, { action: 'update', id: DEFAULT_GROUP_ID, name: 'renamed' }).error, 'builtin-group-locked')
-  assert.equal(mutateStore(store, { action: 'add-members', id: DEFAULT_GROUP_ID, refs: ['user-dsh::alpha'] }).error, 'builtin-group-covers-all')
-  assert.equal(mutateStore(store, { action: 'toggle', id: 'nope', ref: 'user-dsh::alpha', enabled: false }).error, 'unknown-group')
-  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::../x', enabled: false }).error, 'invalid-ref')
-  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::alpha', enabled: 'yes' }).error, 'invalid-enabled')
-  assert.equal(mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::stranger', enabled: false }).error, 'not-a-member')
-  assert.equal(mutateStore(store, { action: 'whatever', id }).error, 'unknown-action')
-
-  const off = mutateStore(store, { action: 'toggle', id, ref: 'user-dsh::alpha', enabled: false })
-  assert.equal(off.ok, true)
-  assert.equal(off.applies, false, 'switching inside an inactive group never touches a file')
-  assert.deepEqual(off.store.groups[1].disabled, ['user-dsh::alpha'])
-  // The same skill in the built-in group is untouched: groups are independent.
-  assert.deepEqual(off.store.groups[0].disabled, [])
-
-  const added = mutateStore(off.store, { action: 'add-members', id, refs: ['user-dsh::beta', 'user-dsh::alpha'] })
-  assert.deepEqual(added.store.groups[1].members, ['user-dsh::alpha', 'user-dsh::beta'], 'adding is idempotent and ordered')
-  const removed = mutateStore(added.store, { action: 'remove-members', id, refs: ['user-dsh::alpha'] })
-  assert.deepEqual(removed.store.groups[1].members, ['user-dsh::beta'])
-  assert.deepEqual(removed.store.groups[1].disabled, [], 'a removed member takes its switch with it')
-
-  const activated = mutateStore(removed.store, { action: 'activate', id })
-  assert.equal(activated.store.activeGroupId, id)
-  assert.equal(activated.applies, true)
-  const deleted = mutateStore(activated.store, { action: 'delete', id })
-  assert.equal(deleted.store.activeGroupId, DEFAULT_GROUP_ID, 'deleting the active group falls back to default')
-  assert.equal(deleted.applies, true)
-  console.log('ok  group mutations: create, rename, membership, switches, activation, refusals')
-}
-
 testFrontmatter()
 
 testRoots()
-testStoreNormalization()
-testMutations()
 await withFixture(async (fixture) => {
   await testCatalog(fixture)
   await testRegistryMerge(fixture)
