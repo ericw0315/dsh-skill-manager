@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import {
   MCP_MODULE, appendPatchRow, definingRow, emitMcpRow, listMcp, mergeMcpConfig, mutateMcp,
-  parsePatchRows, planMcpChange, removePatchRows, validateMcpConfig, repairLegacyRows, patchServerNames,
+  parsePatchRows, planMcpChange, removePatchRows, validateMcpConfig, repairLegacyRows, patchServerNames, mcpEntryViews,
 } from '../lib/mcp.js'
 import { apply, ROUTES } from '../lib/index.js'
 import { convertServer, discoverMcp, envReference, parseToml, suggestServerName } from '../lib/mcp-discover.js'
@@ -32,7 +32,11 @@ const parseYaml = yamlParser()
  */
 async function entryPatcher() {
   if (process.env.DSH_SOURCE_ROOT) {
-    try { return (await import(join(process.env.DSH_SOURCE_ROOT, 'vendor/include/lib/index.js'))).applyEntryPatches } catch { /* use the copy */ }
+    try {
+      const apply = (await import(join(process.env.DSH_SOURCE_ROOT, 'vendor/include/lib/index.js'))).applyEntryPatches
+      // DSH 0.4 returns `{ data, ... }`; earlier releases returned the list.
+      return (...args) => { const composed = apply(...args); return Array.isArray(composed) ? composed : composed.data }
+    } catch { /* use the copy */ }
   }
   return (data, patches, warn) => {
     const out = structuredClone(data)
@@ -447,11 +451,56 @@ async function testImport(fixture) {
   }
 }
 
+/** DSH's built-in manager: listed with live status, never written to. */
+async function testManaged() {
+  const restarted = []
+  const entry = (id, name, config) => ({ options: { id, name, config }, disabled: false, fiber: { state: 2, await: async () => {} } })
+  const entries = [
+    entry('mcp-manager', '@deepseek-ai/dsh-mcp-manager', { servers: { github: { transport: 'stdio', command: 'npx', args: ['gh'], env: { TOKEN: 'literal-secret' } } } }),
+    entry('row', '@deepseek-ai/dsh-mcp-manager/server', { serverName: 'internal', transport: 'streamable-http', url: 'https://x/mcp', headers: { Authorization: 'Bearer hidden' } }),
+  ]
+  const services = {
+    loader: { entries: () => entries.values() },
+    tools: { definitions: () => [{ name: 'mcp__github__issue', description: 'Issue' }] },
+    mcpManager: {
+      list: () => [
+        { name: 'github', configured: true, status: { state: 'connected', toolCount: 1, connectedAt: 1 } },
+        { name: 'internal', configured: true, status: { state: 'waiting-credentials', lastError: 'missing MCP_TOKEN' } },
+        { name: 'plugin-owned', configured: true, status: { state: 'failed', reason: 'load', lastError: 'boom' } },
+      ],
+      restart: async name => { restarted.push(name) },
+    },
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'dsm-mcp-managed-'))
+  try {
+    const path = join(dir, 'cordis.patch.yml')
+    await writeFile(path, '[]\n')
+    services.profileContext = { patchPath: path }
+    const ctx = { get: name => services[name] }
+    const listed = await listMcp(ctx)
+    assert.deepEqual(listed.servers.map(row => [row.id, row.state, row.managed, row.editable, row.tools.length]), [
+      ['managed:github', 'active', true, false, 1], ['managed:internal', 'waiting', true, false, 0], ['managed:plugin-owned', 'failed', true, false, 0]])
+    assert.equal(listed.servers[1].diagnostic, 'missing MCP_TOKEN')
+    assert.equal(/literal-secret|hidden/.test(JSON.stringify(listed)), false, 'values of servers the page cannot edit stay on the host')
+    assert.deepEqual(Object.keys(listed.servers[0].config.env), ['TOKEN'])
+    assert.equal((await mutateMcp(ctx, { action: 'create', config: { serverName: 'github', transport: 'stdio', command: 'x' } })).error, 'duplicate-server-name')
+    for (const action of ['delete', 'disable', 'update']) assert.equal((await mutateMcp(ctx, { action, id: 'managed:github', config: {} })).error, 'mcp-server-read-only')
+    assert.equal(await readFile(path, 'utf8'), '[]\n')
+    assert.equal((await mutateMcp(ctx, { action: 'restart', id: 'managed:github' })).ok, true)
+    assert.deepEqual(restarted, ['github'])
+    assert.equal((await mutateMcp(ctx, { action: 'restart', id: 'managed:ghost' })).error, 'unknown-mcp-server')
+    const { candidates } = await discoverMcp({ home: '/h', cwd: null, platform: 'linux', env: {}, existing: mcpEntryViews(ctx), read: fakeFiles({ '/h/.claude.json': JSON.stringify({ mcpServers: { gh: { command: 'npx', args: ['gh'] } } }) }) })
+    assert.equal(candidates[0].imported, 'github', 'discovery recognizes servers of the built-in manager')
+    console.log('ok  built-in MCP manager: live status, read-only, masked values, name clashes and reconnect')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
 testValidation()
 testToml()
 testConvert()
 testPatchText()
 testPlan()
 await testApply()
+await testManaged()
 await testImport(await testDiscovery())
 console.log('\nmcp: all checks passed')

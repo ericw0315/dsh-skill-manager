@@ -130,7 +130,7 @@ function testRoots() {
 }
 
 async function withFixture(run) {
-  const base = await mkdtemp(join(tmpdir(), 'dsh-skill-manager-'))
+  const base = await mkdtemp(join(tmpdir(), 'dsh-skills-mcp-'))
   try {
     const home = join(base, 'home')
     const project = join(base, 'project')

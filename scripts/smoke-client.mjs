@@ -120,14 +120,14 @@ globalThis.document = {
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const source = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
-assert.match(source, /\/api\/skill-manager\/list/, 'must call the host list route')
-assert.match(source, /\/api\/skill-manager\/detail/, 'must call the host detail route')
-assert.doesNotMatch(source, /\/api\/skill-manager\/(groups|binding|toggle)/, 'group and binding routes are gone')
+assert.match(source, /\/api\/skills-mcp\/list/, 'must call the host list route')
+assert.match(source, /\/api\/skills-mcp\/detail/, 'must call the host detail route')
+assert.doesNotMatch(source, /\/api\/skills-mcp\/(groups|binding|toggle)/, 'group and binding routes are gone')
 assert.doesNotMatch(source, /regionArea|sidebarCol|MutationObserver/, 'the sidebar entry is a slot registration, not DOM surgery')
 
 new Function(source)()
 const entry = globalThis.__captured
-assert.equal(entry.id, 'dsh-skill-manager')
+assert.equal(entry.id, JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name, 'the module id must equal the package name')
 
 const client = entry.factory((specifier) => {
   if (specifier === 'react') return react
@@ -144,7 +144,7 @@ for (const removed of ['GroupsView', 'SkillSwitch', 'MembershipChips', 'SkillGro
   assert.equal(client[removed], undefined, 'group/overlay export must be gone: ' + removed)
 }
 assert.deepEqual(client.inject, ['slots', 'locale', 'sessions'])
-assert.equal(client.PANEL_ID, 'dsh-skill-manager')
+assert.equal(client.PANEL_ID, 'dsh-skills-mcp')
 assert.deepEqual(Object.keys(client.zh).sort(), Object.keys(client.en).sort(), 'dictionaries must share one key set')
 assert.equal(Object.keys(client.zh).some((key) => /^(group|picker|membership|selection)\./.test(key)), false, 'no group copy remains')
 console.log('ok  module loads through the stub loader with matching dictionaries')
@@ -276,6 +276,15 @@ function texts(node, out = []) {
   return out
 }
 
+/** Elements whose type is a component, which the stub renderer does not expand. */
+function collectComponents(node, out = []) {
+  if (node === null || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const item of node) collectComponents(item, out); return out }
+  if (typeof node.type === 'function') out.push(node)
+  collectComponents(node.props?.children, out)
+  return out
+}
+
 const view = client.CatalogView({
   data,
   selectedSource: 'all',
@@ -293,6 +302,7 @@ for (const expected of ['本机公共技能 (3)', 'DSH 独立技能 (1)', '用�
   assert.ok(viewText.includes(expected), 'catalog view must render: ' + expected)
 }
 assert.ok(viewText.includes('/Users/demo/.agents/skills'), 'source rows show their root path')
+assert.equal(viewText.includes('生效'), false, 'the normal state carries no tag; only exceptions do')
 console.log('ok  catalog view renders source buckets, badges and the empty preview')
 
 const preview = client.CatalogView({
@@ -308,7 +318,11 @@ const preview = client.CatalogView({
   copied: false,
 })
 const previewText = texts(preview).join('\n')
-for (const expected of ['SKILL.md 内容', 'name: public-skill', '内容较长，预览已截断。', '/root/public-skill/SKILL.md', '复制路径']) {
+const previewDocument = collectComponents(preview).find(node => node.props.content !== undefined)
+assert.ok(previewDocument.props.content.includes('# body'), 'the document receives the SKILL.md body')
+resetHooks()
+assert.ok(texts(previewDocument.type(previewDocument.props)).join('\n').includes('name: public-skill'), 'without the host renderer the source is shown')
+for (const expected of ['内容较长，预览已截断。', '/root/public-skill/SKILL.md', '复制路径']) {
   assert.ok(previewText.includes(expected), 'preview must render: ' + expected)
 }
 console.log('ok  preview pane renders the SKILL.md body and file metadata')
@@ -403,11 +417,13 @@ assert.ok(pageText.includes('技能与 MCP'), 'page head carries the plugin titl
 assert.ok(pageText.includes('正在读取技能…'), 'page starts in its loading state')
 assert.ok(pageText.includes('刷新'))
 for (const absent of ['技能分组', '关闭']) assert.equal(pageText.includes(absent), false, 'page must not render: ' + absent)
-assert.equal(findByClass(pageTree, 'dsm_head').props['data-window-drag'], true, 'the header row drags the macOS window')
+assert.equal(findByClass(pageTree, 'dsm_top').props['data-window-drag'], true, 'the header row drags the macOS window')
 console.log('ok  page renders as a standalone section without group tabs or a close button')
 
 assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ current: 'chat-a' }) } }), 'chat-a')
 assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ current: undefined }) } }), null)
+assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ ids: ['a', 'b'], byId: { a: { id: 'a', retainedBy: {} }, b: { id: 'b', retainedBy: { mainView: 1 } } } }) } }), 'b', 'DSH 0.2+ marks the shown Session on its summary')
+assert.equal(client.currentSessionId({ list: { getSnapshot: () => ({ ids: ['a'], byId: { a: { id: 'a', retainedBy: { mainView: 0 } } } }) } }), null)
 assert.equal(client.currentSessionId(undefined), null)
 assert.equal(client.currentSessionId({ list: { getSnapshot: () => { throw new Error('gone') } } }), null)
 resetHooks()
@@ -427,7 +443,7 @@ const disposers = []
 const registrations = new Map()
 const disposedSlots = []
 let leftPanel = null
-let activePanelId = 'dsh-skill-manager'
+let activePanelId = 'dsh-skills-mcp'
 client.apply({
   effect: (fn) => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
   get: (name) => name === 'layout' ? {
@@ -451,13 +467,13 @@ client.apply({
     register: (options, component) => { registrations.set(options.name, { options, component }) },
   },
 })
-assert.deepEqual(registeredNamespace, { namespace: 'skill-manager', locales: ['zh', 'en'] })
+assert.deepEqual(registeredNamespace, { namespace: 'skills-mcp', locales: ['zh', 'en'] })
 assert.equal(styleTags.length, 1, 'the stylesheet is injected once')
 assert.match(styleTags[0].textContent, /dsm_page/)
 assert.deepEqual([...registrations.keys()].sort(), ['main', 'sidebar.panellist'], 'only the page and its launcher are registered')
 const mainPage = registrations.get('main')
 const launcher = registrations.get('sidebar.panellist')
-assert.equal(mainPage.options.key, 'dsh-skill-manager', 'the page is a uniquely keyed main panel')
+assert.equal(mainPage.options.key, 'dsh-skills-mcp', 'the page is a uniquely keyed main panel')
 assert.equal(launcher.options.id, mainPage.options.key, 'the sidebar entry addresses the same panel key')
 assert.equal(launcher.options.order, 25, 'the entry sits right after the context-insight entry')
 assert.equal(launcher.options.label(), '技能与 MCP')
@@ -509,10 +525,12 @@ const failedServer = { ...stdioServer, id: 'mcp-bad', serverName: 'bad', state: 
 const bundled = { ...stdioServer, id: 'bundle-mcp', serverName: 'bundled', editable: false }
 const detailTree = client.McpView({ mcp: mcpState({ servers: [stdioServer, failedServer, bundled], selected: stdioServer }), onBack: () => {} })
 const detailText = texts(detailTree).join('\n')
-for (const expected of ['共 3 个 MCP 服务', 'docs', '运行中', '启动失败', '1 个工具', 'npx -y docs', 'TOKEN', '30000 ms', '工具 (1)', 'Search the docs', '编辑', '停用', '删除']) assert.ok(detailText.includes(expected), 'mcp view must render: ' + expected)
+for (const expected of ['docs', '运行中', '启动失败', '1 个工具', 'npx -y docs', 'TOKEN', '30000 ms', '工具 (1)', 'Search the docs', '编辑', '停用', '删除']) assert.ok(detailText.includes(expected), 'mcp view must render: ' + expected)
 assert.equal(detailText.includes('process.env.T'), false, 'env values are not shown in details')
 const detailButtons = collectByClass(detailTree, 'dsm_miniButton')
-detailButtons.find(node => node.props.children === '停用').props.onClick()
+const switches = collectByClass(detailTree, 'dsm_switch')
+assert.deepEqual(switches.map(node => [node.props.role, node.props['aria-checked'], node.props['aria-label']]).at(-1), ['switch', true, '停用 docs'])
+switches.at(-1).props.onClick({ stopPropagation: () => {} })
 assert.deepEqual(mcpActions.pop(), ['toggle', 'mcp-docs'])
 detailButtons.find(node => node.props.children === '删除').props.onClick()
 assert.deepEqual(mcpActions.pop(), ['ask', 'mcp-docs'])
@@ -521,6 +539,18 @@ assert.ok(failedText.includes('启动失败：spawn bad ENOENT'))
 const readOnlyTree = client.McpView({ mcp: mcpState({ servers: [bundled], selected: bundled }), onBack: () => {} })
 assert.ok(texts(readOnlyTree).join('\n').includes('此处只读'))
 assert.equal(collectByClass(readOnlyTree, 'dsm_miniButton').some(node => node.props.children === '删除'), false, 'bundle-provided servers cannot be deleted here')
+// An active entry without tools is not reported as running; DSH's own servers are read-only.
+const idleText = texts(client.McpView({ mcp: mcpState({ servers: [{ ...stdioServer, tools: [] }] }), onBack: () => {} })).join('\n')
+assert.ok(idleText.includes('已加载，无工具') && !idleText.includes('运行中'))
+const managedServer = { ...stdioServer, id: 'managed:github', serverName: 'github', editable: false, managed: true }
+const restarts = []
+const managedTree = client.McpView({ mcp: mcpState({ servers: [managedServer], selected: managedServer, restart: s => restarts.push(s.id) }), onBack: () => {} })
+assert.ok(texts(managedTree).join('\n').includes('由 DSH 内置的 MCP 管理器维护'))
+assert.equal(collectByClass(managedTree, 'dsm_switch').length, 0)
+collectByClass(managedTree, 'dsm_miniButton').find(node => node.props.children === '重新连接').props.onClick()
+assert.deepEqual(restarts, ['managed:github'])
+const filtered = client.McpView({ mcp: mcpState({ servers: [stdioServer, failedServer], query: 'SEARCH' }), onBack: () => {} })
+assert.deepEqual(collectByClass(filtered, 'dsm_skillRow').length, 1, 'search covers tool names')
 const confirmText = texts(client.McpView({ mcp: mcpState({ servers: [stdioServer], selected: stdioServer, confirmDelete: 'mcp-docs' }), onBack: () => {} })).join('\n')
 assert.ok(confirmText.includes('删除 MCP 服务「docs」'))
 const formTree = client.McpForm({ draft: client.mcpDraft(null), busy: false, error: 'duplicate-server-name', onChange: () => {}, onCancel: () => {}, onSubmit: () => {} })
@@ -611,7 +641,7 @@ const importMcp = (overrides = {}) => ({
 const importTree = (skillsOverrides, mcpOverrides, agent = null) => client.ImportView({ skills: importSkills(skillsOverrides), mcp: importMcp(mcpOverrides), hasSession: false, agent, onAgent: name => importActions.push(['agent', name]), onImport: () => importActions.push(['import']) })
 const combined = importTree()
 const combinedNav = collectByClass(findByClass(combined, 'dsm_sources'), 'dsm_sourceRow').map(row => texts(row.props.children).join(' '))
-assert.deepEqual(combinedNav, ['Claude Code 5 技能 2 可导入 · MCP 1 可导入', 'Codex 1 技能 1 可导入', 'Cursor 0 没有条目', 'Claude Desktop 1 MCP 1 可导入'], 'one agent list across skills and MCP')
+assert.deepEqual(combinedNav, ['Claude Code 技能 2 可导入 · MCP 1 可导入 5', 'Codex 技能 1 可导入 1', 'Cursor 没有条目 0', 'Claude Desktop MCP 1 可导入 1'], 'one agent list across skills and MCP')
 assert.ok(texts(findByClass(combined, 'dsm_navMissing')).join('').includes('Gemini CLI、Windsurf'))
 const blockHeads = collectByClass(combined, 'dsm_discoverBlockHead').map(head => texts(head.props.children).filter(text => !/^\d+$/.test(text)).join(''))
 assert.deepEqual(blockHeads, ['技能', 'MCP'], 'the agent shows a Skills block and an MCP block')

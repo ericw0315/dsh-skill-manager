@@ -1,19 +1,27 @@
-# dsh-skill-manager
+# dsh-skills-mcp
 
 [English](README.md) | 中文
 
 DSH Web 的技能与 MCP 管理插件。左侧栏面板列表中的「技能与 MCP」入口会打开一个独立的主区域标签页，用于浏览、预览、创建、安装和删除本机技能，管理 MCP 服务，并从其他 Agent 导入两者。
 
-标题下方是固定的操作栏，按类型分两组，始终可用、不随左侧选择变化：**技能**「创建技能 / 安装技能 / 从其他 Agent 导入技能」，**MCP**「添加 MCP 服务 / 从其他 Agent 导入 MCP 服务」，右侧为「刷新」（同时重新读取技能和 MCP）。左侧来源栏有两个分区标题：「技能」（点击查看全部技能，下面是各技能来源）和「MCP 服务」（显示服务数与运行数）。
+标题右侧是固定的操作栏，与标题同处一行，按类型分两组，不随左侧选择变化；窄屏时按钮改用短文字，不折行；打开表单或导入页时隐藏：**技能**「创建技能 / 安装技能 / 从其他 Agent 导入技能」，**MCP**「添加 MCP 服务 / 从其他 Agent 导入 MCP 服务」，右侧为「刷新」（同时重新读取技能和 MCP）。左侧来源栏有两个分区标题：「技能」（点击查看全部技能，下面是各技能来源）和「MCP 服务」（显示服务数与运行数）。
+
+## 安装
+
+```sh
+dsh plugin --profile web add dsh-skills-mcp
+```
+
+需要 DSH 0.4（`>=0.4.0-rc.1 <0.5.0`）。安装后刷新 DSH Web 页面；如果提示需要重启，重启 `dsh web`。
 
 ## 入口与页面
 
 - 入口注册在 `sidebar.panellist`，与「上下文洞察」「定时任务」等面板并列，位于上下文洞察之后（order 25）。选中态、折叠提示和「更多」菜单中的固定/收起由侧边栏统一管理。
-- 点击入口后，页面注册在根作用域 `main` keyed slot（key `dsh-skill-manager`），替换对话区域，不显示 Chat/Trajectory 标签。点击侧边栏中的会话或其他面板即可返回。
+- 点击入口后，页面注册在根作用域 `main` keyed slot（key `dsh-skills-mcp`），替换对话区域，不显示 Chat/Trajectory 标签。点击侧边栏中的会话或其他面板即可返回。
 - 页面没有会话绑定：它读取当前选中的会话来解析项目技能目录；没有会话时只展示和写入用户技能。切换会话会重新加载页面状态。
 - 插件卸载或禁用时同时释放入口和页面；只有当前选中的正是本页面时才会切回对话。
 
-页面保留紧凑顶栏、来源栏、技能列表和详情。来源栏按「类别 → 目录」显示，可折叠；悬停目录可查看完整路径。支持深色模式、macOS 窗口拖拽与顶部留白、窄屏详情返回、元数据展开，以及焦点在页面内时的 `⌘/Ctrl + K` 搜索、列表内 `↑/↓` 移动、`Esc` 返回。
+来源栏、列表和详情在同一个面板内。来源栏按「类别 → 目录」显示，可折叠；悬停目录可查看完整路径。列表只标出例外状态（被覆盖、无法加载等）。`SKILL.md` 默认渲染为文档，可切换到源码。样式只使用 DSH 主题变量，跟随浅色、深色和皮肤。支持窄屏详情返回，以及焦点在页面内时的 `⌘/Ctrl + K` 搜索、列表内 `↑/↓` 移动、`Esc` 返回。
 
 ## 创建与安装技能
 
@@ -43,7 +51,9 @@ DSH Web 的技能与 MCP 管理插件。左侧栏面板列表中的「技能与 
 
 ## MCP 服务
 
-技能和 MCP 在同一个页面：左侧来源栏先列技能来源，下方「MCP 服务」入口显示服务数和运行数；选中后中间列出当前组合中所有 `@deepseek-ai/dsh-mcp-client` 条目，右侧显示状态（运行中 / 启动中 / 启动失败及原因 / 已停用）、连接配置和该服务注册的工具（`mcp__<名称>__<工具>`）。
+> DSH 0.2.2 起内置 MCP 管理器（`@deepseek-ai/dsh-mcp-manager`）。它管理的服务也会列在这里并显示实时状态，可重新连接，但配置只读；环境变量和请求头只返回名字。本页新增的服务写为独立的 `dsh-mcp-client` 条目，两边的服务名不能重复。
+
+技能和 MCP 在同一个页面：左侧来源栏先列技能来源，下方「MCP 服务」入口显示服务数和运行数；选中后中间列出当前组合中所有 `@deepseek-ai/dsh-mcp-client` 条目，右侧显示状态（运行中 / 已加载但无工具 / 启动中 / 启动失败及原因 / 已停用）、连接配置和该服务注册的工具（`mcp__<名称>__<工具>`）。
 
 - **添加 / 编辑**：填写服务名称（1–32 个字母、数字、`_`、`-`，不可重名），选择本地命令（stdio：命令、每行一个参数、`KEY=VALUE` 环境变量、工作目录）或远程服务（Streamable HTTP：地址、`Name: Value` 请求头），可选单次调用超时。以 `!!js ` 开头的值保存为表达式，例如 `GITHUB_TOKEN=!!js process.env.GITHUB_TOKEN`，令牌不必写入文件；编辑时表达式原样保留，不会被解析成明文。表单未覆盖的字段（如 `reconnect`、`maxInstructionBytes`）在编辑时保留；切换连接方式会移除另一方式的字段。
 - **从其他 Agent 导入 MCP 服务**：独立的 MCP 导入页，布局与技能导入相同，只读扫描 Claude Code（`~/.claude.json` 的用户级与当前项目私有配置、当前项目 `.mcp.json`）、Claude Desktop、Cursor（用户级与项目 `.cursor/mcp.json`）、Codex（`~/.codex/config.toml`）、Gemini CLI、VS Code（用户级与项目 `.vscode/mcp.json`）和 Windsurf 的配置。同一服务（相同命令和参数，或相同地址）出现在多处时合并显示并列出来源；已在 DSH 中的服务标记为已导入，SSE 传输标记为不支持。列表只返回名称、命令/地址和环境变量、请求头的**名字**，值不会发送到浏览器。勾选并可修改导入名称后批量导入：导入时在本机重新读取源文件；`${VAR}` / `${VAR:-默认值}` 引用、Codex 的 `env_vars`、`bearer_token_env_var`、`env_http_headers` 转换为 `!!js process.env.…` 表达式，其余值按原文复制（列表中标记「含明文值」）。源中已停用的服务导入后保持停用。源文件不会被修改。
@@ -59,21 +69,21 @@ DSH Web 的技能与 MCP 管理插件。左侧栏面板列表中的「技能与 
 
 | 路由 | 方法 | 用途 |
 | --- | --- | --- |
-| `/api/skill-manager/list` | GET | 技能目录；可选 `sessionId` 提供宿主解析的项目上下文 |
-| `/api/skill-manager/detail` | GET | 按 `source`、`name` 预览正文；可选 `sessionId` |
-| `/api/skill-manager/create` | POST | `scope`、`name`、`description`、`instructions`；项目范围必须有 `sessionId` |
-| `/api/skill-manager/install` | POST | `scope`、`kind`、`source`，GitHub 可选 `directory/ref`；项目范围必须有 `sessionId` |
-| `/api/skill-manager/delete` | POST | 删除 DSH 独立目录中的一个技能，需提交列表中观察到的完整文件身份 |
-| `/api/skill-manager/discover` | GET | 扫描其他 Agent 的技能并与 DSH 目录比对；可选 `sessionId` 以包含项目目录 |
-| `/api/skill-manager/import` | POST | `keys`、`scope`、`mode`（`copy` / `link`）；项目范围必须有 `sessionId`，逐项返回结果 |
-| `/api/skill-manager/mcp/list` | GET | MCP 条目、运行状态、启动错误和工具列表 |
-| `/api/skill-manager/mcp/mutate` | POST | `action`：`create` / `update`（附 `config`）、`enable` / `disable` / `delete`（附 `id`）、`import`（附 `items: [{ key, serverName? }]`，可选 `sessionId`） |
-| `/api/skill-manager/mcp/discover` | GET | 扫描其他 Agent 的 MCP 配置（只返回名称和键名）；可选 `sessionId` 以包含项目级配置 |
-| `/api/skill-manager/health` | GET | 健康检查和路由表 |
+| `/api/skills-mcp/list` | GET | 技能目录；可选 `sessionId` 提供宿主解析的项目上下文 |
+| `/api/skills-mcp/detail` | GET | 按 `source`、`name` 预览正文；可选 `sessionId` |
+| `/api/skills-mcp/create` | POST | `scope`、`name`、`description`、`instructions`；项目范围必须有 `sessionId` |
+| `/api/skills-mcp/install` | POST | `scope`、`kind`、`source`，GitHub 可选 `directory/ref`；项目范围必须有 `sessionId` |
+| `/api/skills-mcp/delete` | POST | 删除 DSH 独立目录中的一个技能，需提交列表中观察到的完整文件身份 |
+| `/api/skills-mcp/discover` | GET | 扫描其他 Agent 的技能并与 DSH 目录比对；可选 `sessionId` 以包含项目目录 |
+| `/api/skills-mcp/import` | POST | `keys`、`scope`、`mode`（`copy` / `link`）；项目范围必须有 `sessionId`，逐项返回结果 |
+| `/api/skills-mcp/mcp/list` | GET | MCP 条目、运行状态、启动错误和工具列表 |
+| `/api/skills-mcp/mcp/mutate` | POST | `action`：`create` / `update`（附 `config`）、`enable` / `disable` / `delete`（附 `id`）、`restart`（内置管理器的服务）、`import`（附 `items: [{ key, serverName? }]`，可选 `sessionId`） |
+| `/api/skills-mcp/mcp/discover` | GET | 扫描其他 Agent 的 MCP 配置（只返回名称和键名）；可选 `sessionId` 以包含项目级配置 |
+| `/api/skills-mcp/health` | GET | 健康检查和路由表 |
 
 路由限制回环 socket、回环 Host 和 HTTP 方法，写入要求同来源 JSON。技能写入请求体最大 2 MB。写入的工作区由宿主解析，不信任浏览器提供的 cwd。创建或安装成功返回 201，同名冲突返回 409；错误使用 `{ ok: false, error }`。
 
-## 安装与验证
+## 开发与验证
 
 ```sh
 dsh plugin --profile web add link:$(pwd)

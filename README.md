@@ -1,19 +1,27 @@
-# dsh-skill-manager
+# dsh-skills-mcp
 
 English | [中文](README.zh.md)
 
 Skills & MCP management for DSH Web. A **Skills & MCP** entry in the left sidebar's panel list opens a standalone main-area tab where you browse, preview, create, install and delete local skills, manage MCP servers, and import both from other agents.
 
-A fixed action bar under the title holds every action in two labelled groups, always available whatever is selected: **Skills** — Create skill, Install skill, Import skills from agents; **MCP** — Add MCP server, Import MCP servers from agents; plus **Refresh** (reloads both). The source column has two section headers: **Skills** (click to see every skill; sources nest under it) and **MCP servers** (with server and running counts).
+A fixed action bar beside the title holds every action in two labelled groups, whatever is selected; narrow pages shorten the labels instead of wrapping, and forms and import pages hide the bar: **Skills** — Create skill, Install skill, Import skills from agents; **MCP** — Add MCP server, Import MCP servers from agents; plus **Refresh** (reloads both). The source column has two section headers: **Skills** (click to see every skill; sources nest under it) and **MCP servers** (with server and running counts).
+
+## Install
+
+```sh
+dsh plugin --profile web add dsh-skills-mcp
+```
+
+Requires DSH 0.4 (`>=0.4.0-rc.1 <0.5.0`). Refresh DSH Web afterwards, and restart `dsh web` if it asks for one.
 
 ## Entry and page
 
 - The entry is registered in `sidebar.panellist`, next to panels such as Context Insights and Scheduled Tasks, right after Context Insights (order 25). The sidebar owns its selected state, collapsed tooltip and pin/unpin in the **More** menu.
-- Selecting it shows a page registered in the root-scoped `main` keyed slot (key `dsh-skill-manager`). It replaces the conversation area without Chat/Trajectory tabs; choose a conversation or another panel in the sidebar to go back.
+- Selecting it shows a page registered in the root-scoped `main` keyed slot (key `dsh-skills-mcp`). It replaces the conversation area without Chat/Trajectory tabs; choose a conversation or another panel in the sidebar to go back.
 - The page has no Session binding of its own: it reads the currently selected session to resolve project skill roots, and shows/writes user skills only when there is none. Switching conversations reloads the page state.
 - Disposing or disabling the plugin releases both the entry and the page, and returns to the conversation only when this page is the selected panel.
 
-The page keeps a compact header, source column, skill list and preview. Sources are grouped as category → directory, collapsible, with full paths on hover. Dark mode, macOS window dragging and top clearance, narrow-screen preview back navigation and metadata disclosure are supported, as are `⌘/Ctrl + K` search, `↑/↓` list movement and staged `Esc` while focus is inside the page.
+Sources, list and detail share one panel. Sources are grouped as category → directory, collapsible, with full paths on hover. Lists tag only exceptions (shadowed, not loadable and so on). `SKILL.md` renders as a document with a source view beside it. Styling uses DSH theme tokens only, so light, dark and skins apply. Narrow-screen back navigation is supported, as are `⌘/Ctrl + K` search, `↑/↓` list movement and staged `Esc` while focus is inside the page.
 
 ## Create and install skills
 
@@ -43,6 +51,8 @@ Shared and custom sources have no delete action. The API also rejects those sour
 
 ## MCP servers
 
+> DSH 0.2.2+ ships its own MCP manager (`@deepseek-ai/dsh-mcp-manager`). Its servers are listed here with live status and can be reconnected, but their configuration is read-only and only the names of environment variables and headers are returned. Servers added on this page are separate `dsh-mcp-client` entries; names must be unique across both.
+
 Skills and MCP share one page: the source column lists skill sources and, below them, an **MCP servers** entry with server and running counts. Selecting it lists every `@deepseek-ai/dsh-mcp-client` entry in the current composition; the detail shows its state (running / starting / failed with the startup error / disabled), connection settings and the tools it registered (`mcp__<name>__<tool>`).
 
 - **Add / edit:** enter a server name (1–32 letters, digits, `_` or `-`, unique), then either a local command (stdio: command, one argument per line, `KEY=VALUE` environment, working directory) or a remote service (Streamable HTTP: URL, `Name: Value` headers), plus an optional per-call timeout. Values starting with `!!js ` are saved as expressions, e.g. `GITHUB_TOKEN=!!js process.env.GITHUB_TOKEN`, so tokens stay out of the file; edits keep expressions as written rather than resolving them. Fields the form does not cover (such as `reconnect` or `maxInstructionBytes`) survive edits; switching transport drops the other transport's fields.
@@ -59,21 +69,21 @@ Skills and MCP share one page: the source column lists skill sources and, below 
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/skill-manager/list` | GET | Catalog; optional `sessionId` supplies a host-resolved workspace |
-| `/api/skill-manager/detail` | GET | Preview by `source/name`; optional `sessionId` |
-| `/api/skill-manager/create` | POST | `scope/name/description/instructions`; project scope requires `sessionId` |
-| `/api/skill-manager/install` | POST | `scope/kind/source`, optional GitHub `directory/ref`; project scope requires `sessionId` |
-| `/api/skill-manager/delete` | POST | Delete one skill in a DSH-only root, identified by the exact file identity the catalog reported |
-| `/api/skill-manager/discover` | GET | Scan other agents' skills and compare them with the DSH catalog; optional `sessionId` adds project folders |
-| `/api/skill-manager/import` | POST | `keys`, `scope`, `mode` (`copy` / `link`); project scope requires `sessionId`; per-item results |
-| `/api/skill-manager/mcp/list` | GET | MCP entries with live state, startup errors and tools |
-| `/api/skill-manager/mcp/mutate` | POST | `action`: `create` / `update` (with `config`), `enable` / `disable` / `delete` (with `id`), `import` (with `items: [{ key, serverName? }]`, optional `sessionId`) |
-| `/api/skill-manager/mcp/discover` | GET | Scan other agents' MCP configs (names and keys only); optional `sessionId` adds project-scoped files |
-| `/api/skill-manager/health` | GET | Health and route map |
+| `/api/skills-mcp/list` | GET | Catalog; optional `sessionId` supplies a host-resolved workspace |
+| `/api/skills-mcp/detail` | GET | Preview by `source/name`; optional `sessionId` |
+| `/api/skills-mcp/create` | POST | `scope/name/description/instructions`; project scope requires `sessionId` |
+| `/api/skills-mcp/install` | POST | `scope/kind/source`, optional GitHub `directory/ref`; project scope requires `sessionId` |
+| `/api/skills-mcp/delete` | POST | Delete one skill in a DSH-only root, identified by the exact file identity the catalog reported |
+| `/api/skills-mcp/discover` | GET | Scan other agents' skills and compare them with the DSH catalog; optional `sessionId` adds project folders |
+| `/api/skills-mcp/import` | POST | `keys`, `scope`, `mode` (`copy` / `link`); project scope requires `sessionId`; per-item results |
+| `/api/skills-mcp/mcp/list` | GET | MCP entries with live state, startup errors and tools |
+| `/api/skills-mcp/mcp/mutate` | POST | `action`: `create` / `update` (with `config`), `enable` / `disable` / `delete` (with `id`), `restart` (built-in manager servers), `import` (with `items: [{ key, serverName? }]`, optional `sessionId`) |
+| `/api/skills-mcp/mcp/discover` | GET | Scan other agents' MCP configs (names and keys only); optional `sessionId` adds project-scoped files |
+| `/api/skills-mcp/health` | GET | Health and route map |
 
 Routes enforce a loopback socket, loopback Host and the HTTP method; writes require same-origin JSON. Skill write bodies are capped at 2 MB. The written workspace is resolved by the host, never taken from a browser-supplied cwd. Create/install answer 201, name conflicts 409; errors are `{ ok: false, error }`.
 
-## Installation and verification
+## Development and verification
 
 ```sh
 dsh plugin --profile web add link:$(pwd)

@@ -1,18 +1,33 @@
 {
-  "name": "dsh-skill-manager",
-  "version": "0.7.0",
-  "description": "Skill and MCP management page for DSH web: a left-sidebar entry opening a standalone tab to browse, create, install and delete local skills and to add, edit, enable and remove MCP servers.",
+  "name": "dsh-skills-mcp",
+  "version": "0.8.0",
+  "description": "Skills & MCP page for DeepSeek Harness (DSH) web: browse, create, install and delete skills, manage MCP servers, and import both from Claude Code, Codex, Cursor and other local agents.",
   "keywords": [
-    "deepseek",
-    "deepseek-harness",
     "dsh",
     "dsh-plugin",
+    "deepseek",
+    "deepseek-harness",
     "skill",
     "skills",
     "skill-manager",
-    "mcp"
+    "mcp",
+    "mcp-server",
+    "mcp-manager",
+    "import",
+    "claude-code",
+    "codex",
+    "cursor"
   ],
   "license": "MIT",
+  "author": "ericw0315",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ericw0315/dsh-skill-manager.git"
+  },
+  "homepage": "https://github.com/ericw0315/dsh-skill-manager#readme",
+  "bugs": {
+    "url": "https://github.com/ericw0315/dsh-skill-manager/issues"
+  },
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -28,7 +43,8 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.4.0-rc.1 <0.5.0"
   },
   "dsh": {
     "bundle": {
@@ -50,5 +66,9 @@
     "test": "node scripts/test-server.mjs && node scripts/test-authoring.mjs && node scripts/test-skill-discover.mjs && node scripts/test-mcp.mjs && node scripts/smoke-client.mjs",
     "test:client-host": "node scripts/test-client-host.mjs",
     "prepublishOnly": "npm run check && npm test"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

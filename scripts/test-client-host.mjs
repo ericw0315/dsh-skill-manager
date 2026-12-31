@@ -20,6 +20,7 @@ globalThis.Node = dom.window.Node
 globalThis.HTMLIFrameElement = dom.window.HTMLIFrameElement
 globalThis.MutationObserver = dom.window.MutationObserver
 globalThis.requestAnimationFrame = dom.window.requestAnimationFrame.bind(dom.window)
+globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window)
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true })
 const React = reactRequire('react')
@@ -28,7 +29,9 @@ const act = React.act ?? domRequire('react-dom/test-utils').act
 let entry
 window.__ModuleLoader__ = { load: value => { entry = value } }
 new Function(await readFile(new URL('../lib/client.js', import.meta.url), 'utf8'))()
-const client = entry.factory(name => name === 'react' ? React : null)
+// A recording stand-in for the host renderer; one document makes it throw.
+const MarkdownText = ({ text }) => { if (text.includes('CRASH')) throw new Error('render'); return React.createElement('article', { 'data-md': true }, text) }
+const client = entry.factory(name => name === 'react' ? React : name === '@deepseek-ai/dsh-client-ui-primitives' ? { MarkdownText } : null)
 const container = document.getElementById('test')
 const root = ReactDOM.createRoot(container)
 const home = await mkdtemp(join(tmpdir(), 'dsm-client-host-'))
@@ -42,7 +45,8 @@ const patchPath = join(home, 'cordis.patch.yml')
 let mcpEntries = []
 const recompose = async () => {
   const { applyEntryPatches } = await import(join(host, 'vendor/include/lib/index.js'))
-  const rows = applyEntryPatches([{ id: 'ui-theme', name: 'x' }], jsYaml.load(await readFile(patchPath, 'utf8'), { schema: yamlSchema }) ?? [], () => {})
+  const composed = applyEntryPatches([{ id: 'ui-theme', name: 'x' }], jsYaml.load(await readFile(patchPath, 'utf8'), { schema: yamlSchema }) ?? [], () => {})
+  const rows = Array.isArray(composed) ? composed : composed.data
   mcpEntries = rows.filter(row => row?.name === MCP_MODULE).map(row => ({
     options: { id: row.id, name: row.name, config: row.config }, disabled: row.disabled === true,
     fiber: row.disabled ? undefined : { state: 2, await: async () => {} },
@@ -69,11 +73,11 @@ globalThis.fetch = async (url, init = {}) => {
   if (request && gate) await gate
   const parsed = new URL(url, 'http://localhost')
   let payload
-  if (parsed.pathname === '/api/skill-manager/discover') {
+  if (parsed.pathname === '/api/skills-mcp/discover') {
     const scoped = { ...options, includeProject: !!sessionId }
     payload = await discoverSkills({ ...scoped, cwd: sessionId ? options.cwd : null, catalog: await collectCatalog(scoped) })
     payload = { ok: true, sources: payload.sources, candidates: payload.candidates }
-  } else if (parsed.pathname === '/api/skill-manager/import') payload = await importSkills(request, { ...options, includeProject: !!sessionId })
+  } else if (parsed.pathname === '/api/skills-mcp/import') payload = await importSkills(request, { ...options, includeProject: !!sessionId })
   else if (parsed.pathname.endsWith('/mcp/discover')) payload = { ok: true, ...await discoverMcp({ ...discoverOptions, existing: mcpEntryViews(mcpHost) }) }
   else if (parsed.pathname.includes('/mcp/')) payload = parsed.pathname.endsWith('/mcp/list') ? await listMcp(mcpHost) : await mutateMcp(mcpHost, request, discoverOptions)
   else if (request && rejectNext) { rejectNext = false; payload = { ok: false, error: 'write-failed:EACCES' } }
@@ -131,6 +135,21 @@ try {
   await waitFor(() => !form() && container.querySelector('.dsm_previewTitle')?.textContent.includes('created-ui') && container.querySelector('.dsm_previewBody .dsm_content'))
   assert.ok(container.textContent.includes('Created created-ui'))
   assert.equal(await readFile(join(options.env.DSH_HOME, 'skills/created-ui/SKILL.md'), 'utf8'), '---\nname: created-ui\ndescription: |-\n  UI-created skill\n---\n\n# Steps\n\nUse these instructions.\n')
+
+  // Rendered by default without frontmatter, with a source view beside it.
+  assert.equal(container.querySelector('[data-md]').textContent, '# Steps\n\nUse these instructions.')
+  await act(async () => button('Source').click())
+  assert.ok(container.querySelector('.dsm_source').textContent.startsWith('---\nname: created-ui'))
+  // Refresh keeps the selection and re-reads the file.
+  await writeFile(join(options.env.DSH_HOME, 'skills/created-ui/SKILL.md'), '---\nname: created-ui\ndescription: UI-created skill\n---\n\nCRASH edited\n')
+  await act(async () => container.querySelector('.dsm_actionRefresh').click())
+  await waitFor(() => container.querySelector('.dsm_source')?.textContent.includes('CRASH edited'))
+  assert.ok(container.querySelector('.dsm_previewTitle').textContent.includes('created-ui'), 'refresh keeps the selected skill')
+  const reportError = console.error
+  console.error = () => {}
+  await act(async () => button('Preview').click())
+  console.error = reportError
+  assert.ok(container.querySelector('.dsm_source').textContent.includes('CRASH edited'), 'a document the renderer rejects falls back to source')
 
   await act(async () => button('Create skill').click())
   await fill('name', 'created-ui')
@@ -318,8 +337,9 @@ try {
   assert.equal(mcpEntries[0].options.config.command, undefined, 'switching transport drops the stdio fields')
   assert.deepEqual(mcpEntries[0].options.config.headers, { Authorization: { __jsExpr: '`Bearer ${process.env.T}`' } })
 
-  await act(async () => button('Disable').click())
-  await waitFor(() => button('Enable') && container.querySelector('.dsm_previewTitle').textContent.includes('Disabled'))
+  const toggle = () => container.querySelector('.dsm_preview [role=switch]')
+  await act(async () => toggle().click())
+  await waitFor(() => toggle()?.getAttribute('aria-checked') === 'false' && container.querySelector('.dsm_previewTitle').textContent.includes('Disabled'))
   assert.equal(mcpEntries[0].disabled, true)
   await act(async () => button('Delete').click())
   assert.ok(container.textContent.includes('Delete MCP server “docs”?'))
