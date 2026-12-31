@@ -303,6 +303,22 @@ for (const expected of ['本机公共技能 (3)', 'DSH 独立技能 (1)', '用�
 }
 assert.ok(viewText.includes('/Users/demo/.agents/skills'), 'source rows show their root path')
 assert.equal(viewText.includes('生效'), false, 'the normal state carries no tag; only exceptions do')
+// The source column is a three-level tree: Skills > category > directory.
+const tree = findByClass(view, 'dsm_sources')
+const treeChildren = [].concat(tree.props.children).flat().filter(Boolean)
+assert.deepEqual(treeChildren.map(node => node.props.className), ['dsm_navHeader', 'dsm_navChildren'], 'categories nest under the Skills header')
+const branch = findByClass(tree, 'dsm_navChildren')
+assert.equal(branch.props.role, 'group')
+assert.equal(collectByClass(branch, 'dsm_navHeader').length, 0, 'top-level entries never sit inside the branch')
+const buckets = collectByClass(branch, 'dsm_bucket')
+assert.equal(buckets.length, 2)
+for (const bucket of buckets) {
+  const summary = findByClass(bucket, 'dsm_bucketSummary')
+  const parts = [].concat(summary.props.children).map(node => node.props.className)
+  assert.deepEqual(parts, ['dsm_bucketChevron', 'dsm_bucketTitle', 'dsm_sourceCount'], 'a category leads with its disclosure chevron and ends with its count')
+  assert.ok(collectByClass(findByClass(bucket, 'dsm_sourceBranches'), 'dsm_sourceRow').length > 0, 'directories nest under their category')
+}
+assert.deepEqual(buckets.map(bucket => texts(findByClass(bucket, 'dsm_bucketSummary').props.children).join(' ')), ['本机公共技能 3', 'DSH 独立技能 1'])
 console.log('ok  catalog view renders source buckets, badges and the empty preview')
 
 const preview = client.CatalogView({
@@ -340,7 +356,7 @@ const englishView = texts(client.CatalogView({
   onCopyPath: () => {},
   copied: false,
 })).join('\n')
-assert.ok(englishView.includes('Machine-wide shared skills'), 'an English browser gets the English dictionary')
+assert.ok(englishView.includes('Shared skills'), 'an English browser gets the English dictionary')
 assert.ok(englishView.includes('No skill matches “zzz”'))
 browserLanguage = 'zh-CN'
 console.log('ok  fallback dictionary follows the browser language')
@@ -542,6 +558,9 @@ assert.equal(collectByClass(readOnlyTree, 'dsm_miniButton').some(node => node.pr
 // An active entry without tools is not reported as running; DSH's own servers are read-only.
 const idleText = texts(client.McpView({ mcp: mcpState({ servers: [{ ...stdioServer, tools: [] }] }), onBack: () => {} })).join('\n')
 assert.ok(idleText.includes('已加载，无工具') && !idleText.includes('运行中'))
+const lazyServer = { ...stdioServer, onDemand: true, tools: [{ name: 'load_tools', description: '' }] }
+const lazyText = texts(client.McpView({ mcp: mcpState({ servers: [lazyServer], selected: lazyServer }), onBack: () => {} })).join('\n')
+assert.ok(lazyText.includes('运行中') && !lazyText.includes('已加载，无工具') && lazyText.includes('按需加载'), 'an on-demand server is running, with a note')
 const managedServer = { ...stdioServer, id: 'managed:github', serverName: 'github', editable: false, managed: true }
 const restarts = []
 const managedTree = client.McpView({ mcp: mcpState({ servers: [managedServer], selected: managedServer, restart: s => restarts.push(s.id) }), onBack: () => {} })

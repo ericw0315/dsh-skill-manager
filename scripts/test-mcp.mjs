@@ -214,7 +214,7 @@ function hostDouble(path, { hmr = true, failReconcile = false } = {}) {
   const services = {
     profileContext: { patchPath: path },
     loader: { entries: () => entries.values() },
-    tools: { definitions: () => [{ name: 'mcp__docs__search', description: 'Search docs' }, { name: 'mcp__docs__read', description: '' }, { name: 'read', description: 'native' }] },
+    tools: { getAll: () => [{ name: 'mcp__docs__search', description: 'Search docs' }, { name: 'mcp__docs__read', description: '' }, { name: 'read', description: 'native' }] },
     ...hmr ? { hmr: {
       runExclusive: async work => work(),
       reconcileProfile: async (ids) => { reconciles.push(ids); if (failReconcile && reconciles.length === 1) throw new Error('reconcile failed'); await rebuild(); return { warnings: [], pending: [] } },
@@ -461,7 +461,7 @@ async function testManaged() {
   ]
   const services = {
     loader: { entries: () => entries.values() },
-    tools: { definitions: () => [{ name: 'mcp__github__issue', description: 'Issue' }] },
+    tools: { getAll: () => [{ name: 'mcp__github__issue', description: 'Issue' }] },
     mcpManager: {
       list: () => [
         { name: 'github', configured: true, status: { state: 'connected', toolCount: 1, connectedAt: 1 } },
@@ -495,6 +495,50 @@ async function testManaged() {
   } finally { await rm(dir, { recursive: true, force: true }) }
 }
 
+/**
+ * Tool lookup: DSH 0.4's `ctx.tools` lists tools with `getAll()` and has no
+ * `definitions()`; reading the old name alone showed every server as tool-less.
+ */
+async function testToolLookup() {
+  const entry = (id, config) => ({ options: { id, name: MCP_MODULE, config }, disabled: false, fiber: { state: 2, await: async () => {} } })
+  const entries = [entry('mcp-docs', { serverName: 'docs', transport: 'stdio', command: 'x' }), entry('mcp-lazy', { serverName: 'lazy', transport: 'stdio', command: 'x', toolLoading: 'on-demand' })]
+  const dir = await mkdtemp(join(tmpdir(), 'dsm-mcp-tools-'))
+  try {
+    const path = join(dir, 'cordis.patch.yml')
+    await writeFile(path, '[]\n')
+    const listWith = tools => listMcp({ get: name => ({ profileContext: { patchPath: path }, loader: { entries: () => entries.values() }, tools })[name] })
+    const byName = payload => Object.fromEntries(payload.servers.map(server => [server.serverName, server]))
+    let real = null
+    if (process.env.DSH_SOURCE_ROOT) {
+      // The real service: register through ctx.tools and read it back.
+      const root = process.env.DSH_SOURCE_ROOT
+      const { Context } = await import(join(root, 'vendor/cordis/lib/index.js'))
+      const toolsModule = await import(join(root, 'packages/core/tools/lib/index.js'))
+      const native = await import(join(root, 'packages/core/tool-registry-native/lib/index.js'))
+      const ctx = new Context()
+      ctx.provide('systemPrompt')
+      ctx.set('systemPrompt', new Proxy({}, { get: (_, key) => key === 'then' ? undefined : () => () => {} }))
+      ctx.plugin(toolsModule.default)
+      ctx.plugin(native)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      real = ctx.get('tools')
+      assert.equal(typeof real.definitions, 'undefined', 'DSH 0.4 has no definitions(); getAll() is the listing')
+      const tool = name => toolsModule.defineTool({ name, description: 'd ' + name, parameters: { q: { type: 'string' } }, output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] }, execute: async () => '' })
+      for (const name of ['mcp__docs__search', 'mcp__docs__read', 'mcp__lazy__load_tools', 'read']) real.register(tool(name))
+    }
+    const tools = real ?? { getAll: () => ['mcp__docs__search', 'mcp__docs__read', 'mcp__lazy__load_tools', 'read'].map(name => ({ name, description: 'd ' + name })) }
+    const listed = byName(await listWith(tools))
+    assert.deepEqual(listed.docs.tools.map(tool => tool.name), ['read', 'search'])
+    assert.equal(listed.docs.tools[1].description, 'd mcp__docs__search')
+    assert.equal(listed.lazy.onDemand, true, 'on-demand servers are flagged, so their lone loader is not "no tools"')
+    assert.equal(listed.docs.onDemand, undefined)
+    // Older hosts: definitions() still works; a missing root reads as no tools.
+    assert.deepEqual(byName(await listWith({ definitions: () => [{ name: 'mcp__docs__x', description: '' }] })).docs.tools.map(tool => tool.name), ['x'])
+    assert.deepEqual(byName(await listWith({ getAll: () => { throw new Error('ToolRegistryUnavailableError') } })).docs.tools, [])
+    console.log('ok  tool lookup: ' + (real ? 'real DSH tools service' : 'getAll double') + ', definitions() fallback, missing root, on-demand flag')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
 testValidation()
 testToml()
 testConvert()
@@ -502,5 +546,6 @@ testPatchText()
 testPlan()
 await testApply()
 await testManaged()
+await testToolLookup()
 await testImport(await testDiscovery())
 console.log('\nmcp: all checks passed')

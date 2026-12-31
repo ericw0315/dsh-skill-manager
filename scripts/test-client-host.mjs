@@ -55,7 +55,7 @@ const recompose = async () => {
 const mcpServices = {
   profileContext: { patchPath },
   loader: { entries: () => mcpEntries.values() },
-  tools: { definitions: () => mcpEntries.filter(entry => !entry.disabled).map(entry => ({ name: 'mcp__' + entry.options.config.serverName + '__ping', description: 'Ping ' + entry.options.config.serverName })) },
+  tools: { getAll: () => mcpEntries.filter(entry => !entry.disabled).map(entry => ({ name: 'mcp__' + entry.options.config.serverName + '__ping', description: 'Ping ' + entry.options.config.serverName })) },
   hmr: { runExclusive: work => work(), reconcileProfile: async () => { await recompose(); return { warnings: [], pending: [] } } },
 }
 const mcpHost = { get: name => mcpServices[name] }
