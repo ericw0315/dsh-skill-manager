@@ -195,6 +195,17 @@ DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness npm run test:client-host
 
 Changes to `lib/client.js` load on a page refresh; host routes (`lib/index.js` and friends) need a `dsh web` restart.
 
+### Releasing
+
+Releases are published by GitHub Actions, never from a local machine. Pushes and pull requests run the checks on Node 20, 22 and 24 ([ci.yml](.github/workflows/ci.yml)). A `v*` tag runs them again and publishes to npm with provenance ([release.yml](.github/workflows/release.yml)); the tag must match `package.json`.
+
+```sh
+npm version patch            # or minor / major: bumps, commits and tags vX.Y.Z
+git push origin main --follow-tags
+```
+
+The workflow needs an npm automation token in the repository secret `NPM_TOKEN`.
+
 ## ⬆️ Upgrading from 0.5
 
 0.6 removes skill groups: the **Skill groups** tab, the composer group selector and per-session filtering of skill loading are gone, so every session is back to DSH's default skill discovery. The old `$DSH_HOME/skill-manager/groups.json` and `sessions/` directory are neither read nor deleted; remove them by hand once you no longer need them. Each file's own `disable-model-invocation` / `user-invocable` settings are unaffected.

@@ -195,6 +195,17 @@ DSH_SOURCE_ROOT=/absolute/path/to/deepseek-harness npm run test:client-host
 
 修改 `lib/client.js` 后刷新页面即可加载；修改宿主路由（`lib/index.js`、`lib/mcp.js` 等）需重启 `dsh web`。
 
+### 发布
+
+发布由 GitHub Actions 完成，不在本地执行。推送和 PR 会在 Node 20、22、24 上跑检查（[ci.yml](.github/workflows/ci.yml)）；推送 `v*` 标签会再跑一遍并带 provenance 发布到 npm（[release.yml](.github/workflows/release.yml)），标签必须与 `package.json` 版本一致。
+
+```sh
+npm version patch            # 或 minor / major：改版本号、提交并打 vX.Y.Z 标签
+git push origin main --follow-tags
+```
+
+流水线需要在仓库 Secret `NPM_TOKEN` 中配置 npm 自动化令牌。
+
 ## ⬆️ 从 0.5 升级
 
 0.6 移除了技能分组能力：不再有「技能分组」标签页和对话输入框旁的分组选择器，也不再按会话过滤技能加载——所有会话恢复为 DSH 默认的技能发现。原有的 `$DSH_HOME/skill-manager/groups.json` 和 `sessions/` 目录不会被读取或删除，确认不再需要后可手动删除。文件自身的 `disable-model-invocation` / `user-invocable` 设置不受影响。

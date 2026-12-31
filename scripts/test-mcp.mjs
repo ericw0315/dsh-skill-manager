@@ -14,7 +14,8 @@ import { convertServer, discoverMcp, envReference, parseToml, suggestServerName 
 
 /** Optional real YAML parser from a DSH checkout, to prove emitted rows load. */
 function yamlParser() {
-  for (const base of [process.env.DSH_SOURCE_ROOT, join(process.env.HOME ?? '', '.dsh/profiles/web')].filter(Boolean)) {
+  // The plugin's own devDependency first (CI), then a DSH checkout or profile.
+  for (const base of [process.cwd(), process.env.DSH_SOURCE_ROOT, join(process.env.HOME ?? '', '.dsh/profiles/web')].filter(Boolean)) {
     try {
       const yaml = createRequire(join(base, 'package.json'))('js-yaml')
       const js = new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: data => ({ __jsExpr: data }) })
